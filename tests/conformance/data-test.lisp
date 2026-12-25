@@ -57,3 +57,32 @@
   (ok (equal "0.0.1" (c:next-version "0.0.0")))
   (ok (signals (setf *sink* (c:next-version "1.x.0")) 'type-error))
   (ok (signals (setf *sink* (c:next-version "")) 'type-error)))
+
+(deftest version-strings-are-dot-separated-decimals
+  (ok (c:version-string-p "0.4.0"))
+  (ok (c:version-string-p "12"))
+  (ok (typep "1.2.3.4" 'c:version-string))
+  (ng (c:version-string-p "1.x.0"))
+  (ng (c:version-string-p "1..0"))
+  (ng (c:version-string-p ""))
+  (ng (c:version-string-p 4))
+  (ng (typep "v1" 'c:version-string)))
+
+(deftest version<-is-numeric-part-by-part
+  (ok (c:version< "0.9.0" "0.10.0"))
+  (ok (c:version< "0.4" "0.4.1"))
+  (ng (c:version< "0.4" "0.4.0"))
+  (ng (c:version< "0.4.0" "0.4"))
+  (ng (c:version< "1.0.0" "0.99.0"))
+  (ok (signals (setf *sink* (c:version< "1.x" "1.0")) 'type-error)))
+
+(deftest checkout-paths-ignore-trailing-slashes
+  (ok (c:same-path-p "/w/r1" "/w/r1/"))
+  (ok (c:same-path-p "/" "/"))
+  (ng (c:same-path-p "/w/r1" "/w/r10"))
+  (ok (c:path-inside-p "/w/r1/src" "/w/r1"))
+  (ok (c:path-inside-p "/w/r1/" "/w/r1"))
+  (ok (c:path-inside-p "/w/r1" "/"))
+  (ng (c:path-inside-p "/w/r10" "/w/r1"))
+  (ng (c:path-inside-p "/w" "/w/r1"))
+  (ok (signals (setf *sink* (c:path-inside-p nil "/w")) 'type-error)))

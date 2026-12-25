@@ -17,6 +17,11 @@ work queue. Ops are generic functions on a store. Nothing here runs a task.")
    #:board-kind
    #:fits-p
    #:next-version
+   #:version-string-p
+   #:version-string
+   #:version<
+   #:same-path-p
+   #:path-inside-p
    ;; hosts
    #:host
    #:host-id

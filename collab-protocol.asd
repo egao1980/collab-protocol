@@ -1,5 +1,5 @@
 (defsystem "collab-protocol"
-  :version "0.1.1"
+  :version "0.2.0"
   :description "CLOS protocol for agents that share machines and repositories: presence, version reservations, a message board and a work queue"
   :author "Nikolai Matiushev"
   :license "MIT"

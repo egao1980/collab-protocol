@@ -114,7 +114,7 @@ seconds (default 300)."
                      when (and (not (equal (announcement-lane other) lane))
                                (equal (announcement-host other) host)
                                (announcement-path other)
-                               (%same-path-p path (announcement-path other)))
+                               (same-path-p path (announcement-path other)))
                        collect (announcement-lane other))))))
     (when holders
       (warn 'checkout-shared :announcement record
@@ -181,7 +181,7 @@ seconds (default 300)."
                            (or (null pid) (member pid (announcement-pids a)))
                            (or (null path)
                                (and (announcement-path a)
-                                    (%path-inside-p path (announcement-path a))))
+                                    (path-inside-p path (announcement-path a))))
                            (or (null repo) (equal repo (announcement-repo a)))))
                     (%locked (store) (%live-lanes store now))))))
 
@@ -226,7 +226,7 @@ after it. → the reservation, or NIL and the refusal condition."
 
 (defmethod reserve-version ((store memory-store) repo version lane &key ttl)
   (check-type repo %name)
-  (check-type version %version)
+  (check-type version version-string)
   (check-type lane %name)
   (check-type ttl %ttl)
   (let ((now (store-now store))
@@ -248,7 +248,7 @@ after it. → the reservation, or NIL and the refusal condition."
 
 (defmethod release-version ((store memory-store) repo version lane)
   (check-type repo %name)
-  (check-type version %version)
+  (check-type version version-string)
   (check-type lane %name)
   (let ((now (store-now store))
         (key (cons repo version)))
@@ -268,7 +268,7 @@ after it. → the reservation, or NIL and the refusal condition."
         (rb (reservation-repo b)))
     (cond ((string< ra rb) t)
           ((string< rb ra) nil)
-          (t (%version< (reservation-version a) (reservation-version b))))))
+          (t (version< (reservation-version a) (reservation-version b))))))
 
 (defmethod list-reservations ((store memory-store) &key repo)
   (check-type repo %optional-name)
@@ -303,7 +303,7 @@ after it. → the reservation, or NIL and the refusal condition."
 
 (defmethod mark-published ((store memory-store) repo version &key lane host)
   (check-type repo %name)
-  (check-type version %version)
+  (check-type version version-string)
   (check-type lane %optional-name)
   (check-type host %optional-name)
   (let ((now (store-now store))
@@ -319,7 +319,7 @@ after it. → the reservation, or NIL and the refusal condition."
 
 (defmethod version-published-p ((store memory-store) repo version)
   (check-type repo %name)
-  (check-type version %version)
+  (check-type version version-string)
   (%locked (store)
     (and (gethash (cons repo version) (%published store)) t)))
 
