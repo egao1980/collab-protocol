@@ -308,6 +308,17 @@ after it. → the reservation, or NIL and the refusal condition."
               live))
           #'%reservation<)))
 
+(defmethod delete-reservation ((store memory-store) repo version)
+  (check-type repo %name)
+  (check-type version version-string)
+  (let ((now (store-now store))
+        (key (cons repo version)))
+    (%locked (store)
+      (let ((r (gethash key (%reservations store))))
+        (when r
+          (remhash key (%reservations store))
+          (and (%live-p (reservation-expires-at r) now) t))))))
+
 ;;; Board
 
 (defun %post-locked (store now topic kind text author host data)
@@ -322,6 +333,14 @@ after it. → the reservation, or NIL and the refusal condition."
     (concurrency-protocol:condition-broadcast (%wakeup store))
     message))
 
+(defun %message-at (store cursor)
+  "Under the lock: → the message with CURSOR, or NIL (deleted, or never
+posted). A deleted message leaves NIL in its cell: the cursor is the index
++ 1."
+  (let ((messages (%messages store)))
+    (and (<= cursor (fill-pointer messages))
+         (aref messages (1- cursor)))))
+
 (defmethod mark-published ((store memory-store) repo version &key lane host)
   (check-type repo %name)
   (check-type version version-string)
@@ -331,12 +350,14 @@ after it. → the reservation, or NIL and the refusal condition."
         (key (cons repo version)))
     (%locked (store)
       (remhash key (%reservations store))
-      (or (gethash key (%published store))
-          (setf (gethash key (%published store))
-                (%post-locked store now (list :repo repo) :notice
-                              (format nil "~A ~A is published." repo version)
-                              lane host
-                              (list :event :published :repo repo :version version)))))))
+      (let ((first (gethash key (%published store))))
+        (if first
+            (and (eq first (%message-at store (message-cursor first))) first)
+            (setf (gethash key (%published store))
+                  (%post-locked store now (list :repo repo) :notice
+                                (format nil "~A ~A is published." repo version)
+                                lane host
+                                (list :event :published :repo repo :version version))))))))
 
 (defmethod version-published-p ((store memory-store) repo version)
   (check-type repo %name)
@@ -368,15 +389,16 @@ after it. → the reservation, or NIL and the refusal condition."
 
 (defun %read-locked (store after topics limit)
   "Under the lock: → the matching messages after AFTER and the cursor of
-the last one, or AFTER."
+the last one, or AFTER. Deleted cells are skipped and not counted."
   (let ((messages (%messages store))
         (found '())
         (count 0))
     (loop for index from after below (fill-pointer messages)
           for message = (aref messages index)
           while (or (null limit) (< count limit))
-          when (or (null topics)
-                   (member (message-topic message) topics :test #'equal))
+          when (and message
+                    (or (null topics)
+                        (member (message-topic message) topics :test #'equal)))
             do (push message found)
                (incf count))
     (let ((last (first found)))
@@ -415,6 +437,13 @@ the last one, or AFTER."
 (defmethod board-cursor ((store memory-store))
   (%locked (store)
     (fill-pointer (%messages store))))
+
+(defmethod delete-message ((store memory-store) cursor)
+  (check-type cursor (integer 1))
+  (%locked (store)
+    (when (%message-at store cursor)
+      (setf (aref (%messages store) (1- cursor)) nil)
+      t)))
 
 ;;; Work queue
 
@@ -550,3 +579,10 @@ task or NIL. Scans the open tasks only."
                           (or (null taker) (equal taker (task-taker task))))
                   collect task))
         #'< :key #'task-id))
+
+(defmethod delete-task ((store memory-store) id)
+  (check-type id (integer 1))
+  (%locked (store)
+    (when (remhash id (%tasks store))
+      (setf (%open-ids store) (delete id (%open-ids store)))
+      t)))

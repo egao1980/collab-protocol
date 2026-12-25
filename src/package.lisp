@@ -59,6 +59,7 @@ work queue. Ops are generic functions on a store. Nothing here runs a task.")
    #:reserve-version
    #:release-version
    #:list-reservations
+   #:delete-reservation
    #:mark-published
    #:version-published-p
    #:mark-repo-created
@@ -76,6 +77,7 @@ work queue. Ops are generic functions on a store. Nothing here runs a task.")
    #:read-messages
    #:wait-messages
    #:board-cursor
+   #:delete-message
    ;; work queue
    #:task
    #:task-id
@@ -98,6 +100,7 @@ work queue. Ops are generic functions on a store. Nothing here runs a task.")
    #:release-task
    #:find-task
    #:list-tasks
+   #:delete-task
    ;; conditions
    #:collab-error
    #:lane-not-found
