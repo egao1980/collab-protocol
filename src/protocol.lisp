@@ -87,7 +87,8 @@ by version number."))
 (defgeneric mark-published (store repo version &key lane host)
   (:documentation "Record VERSION of REPO as published and drop its
 reservation. Posts a :NOTICE to (:REPO repo), data (:EVENT :PUBLISHED :REPO
-repo :VERSION version). → that MESSAGE."))
+repo :VERSION version). → that MESSAGE. Again for a published version:
+posts nothing and → the message the first call posted."))
 
 (defgeneric version-published-p (store repo version)
   (:documentation "True when VERSION of REPO is recorded as published."))

@@ -67,7 +67,7 @@ Version reservations (the one place the protocol refuses):
 - `(next-version "0.4.0")` → `"0.5.0"`: add one to the last non-zero part and zero the parts after it, so the bump level stays (`"0.3.1"` → `"0.3.2"`, `"1.0.0"` → `"2.0.0"`, `"0.0.0"` → `"0.0.1"`).
 - `(release-version store repo version lane)` → T if that lane held it, else NIL.
 - `(list-reservations store &key repo)` → live ones, by repo, then by version number.
-- `(mark-published store repo version &key lane host)` → the board message it posts. Records the version as published and drops its reservation. `(version-published-p store repo version)`.
+- `(mark-published store repo version &key lane host)` → the board message it posts. Records the version as published and drops its reservation. Again for a published version: posts nothing, → the first message. `(version-published-p store repo version)`.
 - `(mark-repo-created store repo &key lane host)` → the board message it posts.
 
 Board:

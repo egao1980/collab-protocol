@@ -307,18 +307,19 @@ after it. → the reservation, or NIL and the refusal condition."
   (let ((now (store-now store))
         (key (cons repo version)))
     (%locked (store)
-      (setf (gethash key (%published store)) t)
       (remhash key (%reservations store))
-      (%post-locked store now (list :repo repo) :notice
-                    (format nil "~A ~A is published." repo version)
-                    lane host
-                    (list :event :published :repo repo :version version)))))
+      (or (gethash key (%published store))
+          (setf (gethash key (%published store))
+                (%post-locked store now (list :repo repo) :notice
+                              (format nil "~A ~A is published." repo version)
+                              lane host
+                              (list :event :published :repo repo :version version)))))))
 
 (defmethod version-published-p ((store memory-store) repo version)
   (check-type repo %name)
   (check-type version %version)
   (%locked (store)
-    (values (gethash (cons repo version) (%published store)))))
+    (and (gethash (cons repo version) (%published store)) t)))
 
 (defmethod mark-repo-created ((store memory-store) repo &key lane host)
   (check-type repo %name)
