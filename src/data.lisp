@@ -89,11 +89,14 @@ EQUAL value. No needs fit any offers."
           while dot
           do (setf start (1+ dot)))))
 
-(defun %version-string-p (x)
+(defun version-string-p (x)
+  "True when X is a version string: dot-separated decimal numbers, such as
+\"0.4.0\". Reservations take only these."
   (and (%parse-version x) t))
 
-(deftype %version ()
-  '(and string (satisfies %version-string-p)))
+(deftype version-string ()
+  "A string of dot-separated decimal numbers (VERSION-STRING-P)."
+  '(and string (satisfies version-string-p)))
 
 (defun %format-version (parts)
   (format nil "~{~D~^.~}" parts))
@@ -102,7 +105,7 @@ EQUAL value. No needs fit any offers."
   "→ the version after VERSION at the same bump level: one added to the last
 non-zero part, the parts after it zero. \"0.3.1\" → \"0.3.2\", \"0.4.0\" →
 \"0.5.0\", \"0.0.0\" → \"0.0.1\". A malformed VERSION signals TYPE-ERROR."
-  (check-type version %version)
+  (check-type version version-string)
   (let* ((parts (coerce (%parse-version version) 'vector))
          (index (or (position-if #'plusp parts :from-end t)
                     (1- (length parts)))))
@@ -111,8 +114,12 @@ non-zero part, the parts after it zero. \"0.3.1\" → \"0.3.2\", \"0.4.0\" →
           do (setf (aref parts i) 0))
     (%format-version (coerce parts 'list))))
 
-(defun %version< (a b)
-  "Numeric order of version strings; a missing part counts as zero."
+(defun version< (a b)
+  "True when version string A comes before B in numeric order, part by part;
+a missing part counts as zero (\"0.4\" and \"0.4.0\" are equal). The order
+LIST-RESERVATIONS sorts by. A malformed version signals TYPE-ERROR."
+  (check-type a version-string)
+  (check-type b version-string)
   (loop for x = (%parse-version a) then (rest x)
         for y = (%parse-version b) then (rest y)
         while (or x y)
@@ -131,11 +138,19 @@ non-zero part, the parts after it zero. \"0.3.1\" → \"0.3.2\", \"0.4.0\" →
           do (decf end))
     (subseq path 0 end)))
 
-(defun %same-path-p (a b)
+(defun same-path-p (a b)
+  "True when checkout paths A and B (strings) are the same, trailing / ignored.
+The rule ANNOUNCE warns CHECKOUT-SHARED by."
+  (check-type a string)
+  (check-type b string)
   (string= (%path-key a) (%path-key b)))
 
-(defun %path-inside-p (path root)
-  "True when PATH is ROOT or inside it, on a component boundary."
+(defun path-inside-p (path root)
+  "True when PATH is ROOT or inside it, on a component boundary (strings,
+trailing / ignored): /w/r1/src is inside /w/r1, /w/r10 is not. The rule
+WHO matches :PATH by."
+  (check-type path string)
+  (check-type root string)
   (let ((p (%path-key path))
         (r (%path-key root)))
     (or (string= p r)
