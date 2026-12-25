@@ -39,32 +39,35 @@ LAST-SEEN is now. → the HOST."))
 ;;; Presence
 
 (defgeneric announce (store lane host &key repo path item branch pids state ttl)
-  (:documentation "Record LANE on HOST, live until now + (or TTL lease). STATE
-is :WORKING (default), :IDLE or :PAUSED, else TYPE-ERROR. The same lane
-again replaces its record. When another live lane on HOST has the same
-PATH (trailing / ignored), the record is stored, then CHECKOUT-SHARED is
-warned. → the ANNOUNCEMENT."))
+  (:documentation "Record LANE's work on ITEM (NIL is an item of its own) on HOST,
+live until now + (or TTL lease). A lane has one record per item. STATE is
+:WORKING (default), :IDLE or :PAUSED, else TYPE-ERROR. The same lane and
+item again replaces that record only. When a live record of another lane on
+HOST has the same PATH (trailing / ignored), the record is stored, then
+CHECKOUT-SHARED is warned. → the ANNOUNCEMENT."))
 
-(defgeneric heartbeat (store lane &key state pids)
-  (:documentation "Move LANE's expiry to now + the ttl it was announced with;
-change STATE and PIDS only when given. Unknown or expired lane:
-LANE-NOT-FOUND. → the new ANNOUNCEMENT."))
+(defgeneric heartbeat (store lane &key item state pids)
+  (:documentation "Move the expiry of LANE's record for ITEM (when given, NIL
+included), else of every live record of LANE, to now + the ttl each was
+announced with; change STATE and PIDS only when given. No such live record:
+LANE-NOT-FOUND. → the new ANNOUNCEMENTs, sorted by ANNOUNCEMENT<."))
 
-(defgeneric release-lane (store lane)
-  (:documentation "Drop LANE and its version reservations; its tasks stay.
-→ T if the lane was live, else NIL."))
+(defgeneric release-lane (store lane &key item)
+  (:documentation "Drop LANE's record for ITEM (when given, NIL included), else
+every record of LANE. The lane's version reservations go with its last
+record; its tasks stay. → T if a live record was dropped, else NIL."))
 
-(defgeneric find-announcement (store lane)
-  (:documentation "→ LANE's live ANNOUNCEMENT, or NIL."))
+(defgeneric find-announcement (store lane &key item)
+  (:documentation "→ LANE's live ANNOUNCEMENT for ITEM (default NIL), or NIL."))
 
-(defgeneric list-announcements (store &key host repo)
-  (:documentation "→ the live announcements on HOST and of REPO (when given),
-sorted by lane."))
+(defgeneric list-announcements (store &key host repo lane)
+  (:documentation "→ the live announcements on HOST, of REPO and of LANE (when
+given), sorted by ANNOUNCEMENT<."))
 
 (defgeneric who (store &key host pid path repo)
   (:documentation "→ the live announcements matching every criterion given,
-sorted by lane. PID: one of the record's pids. PATH: the checkout path or
-a path inside it. No HOST: any host."))
+sorted by ANNOUNCEMENT<. PID: one of the record's pids. PATH: the checkout
+path or a path inside it. No HOST: any host."))
 
 ;;; Version reservations
 

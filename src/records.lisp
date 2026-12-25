@@ -78,6 +78,18 @@
            (task-needs task)
            (task-data task)))
 
+(defun announcement< (a b)
+  "The order of announcement lists: by lane, then by item, NIL first."
+  (let ((la (announcement-lane a))
+        (lb (announcement-lane b)))
+    (cond ((string< la lb) t)
+          ((string< lb la) nil)
+          (t (let ((ia (announcement-item a))
+                   (ib (announcement-item b)))
+               (cond ((null ib) nil)
+                     ((null ia) t)
+                     (t (and (string< ia ib) t))))))))
+
 (defun %copy-announcement (old &rest changes)
   "→ a new announcement like OLD with the initargs in CHANGES."
   (apply #'make-instance 'announcement

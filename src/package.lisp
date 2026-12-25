@@ -47,6 +47,7 @@ work queue. Ops are generic functions on a store. Nothing here runs a task.")
    #:heartbeat
    #:release-lane
    #:find-announcement
+   #:announcement<
    #:list-announcements
    #:who
    ;; version reservations
