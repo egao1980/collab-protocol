@@ -41,7 +41,7 @@ seconds (default 300)."
 (deftype %ttl () '(or null (real 0)))
 
 (defun %by-lane (records)
-  (sort records #'string< :key #'announcement-lane))
+  (sort records #'announcement<))
 
 ;;; Hosts
 
@@ -69,25 +69,30 @@ seconds (default 300)."
 
 ;;; Presence
 
-(defun %live-lane (store lane now)
-  "Under the lock: → LANE's live announcement, dropping an expired one."
-  (let ((record (gethash lane (%lanes store))))
+(defun %live-lane (store lane item now)
+  "Under the lock: → LANE's live announcement for ITEM, dropping an expired one."
+  (let* ((key (cons lane item))
+         (record (gethash key (%lanes store))))
     (cond ((null record) nil)
           ((%live-p (announcement-expires-at record) now) record)
-          (t (remhash lane (%lanes store)) nil))))
+          (t (remhash key (%lanes store)) nil))))
 
 (defun %live-lanes (store now)
   "Under the lock: → every live announcement, dropping expired ones."
   (let ((live '())
         (dead '()))
-    (maphash (lambda (lane record)
+    (maphash (lambda (key record)
                (if (%live-p (announcement-expires-at record) now)
                    (push record live)
-                   (push lane dead)))
+                   (push key dead)))
              (%lanes store))
-    (dolist (lane dead)
-      (remhash lane (%lanes store)))
+    (dolist (key dead)
+      (remhash key (%lanes store)))
     live))
+
+(defun %live-lane-records (store lane now)
+  "Under the lock: → LANE's live announcements, every item."
+  (remove lane (%live-lanes store now) :key #'announcement-lane :test-not #'equal))
 
 (defmethod announce ((store memory-store) lane host
                      &key repo path item branch pids (state :working) ttl)
@@ -108,7 +113,7 @@ seconds (default 300)."
                                 :state state :expires-at (+ now ttl) :ttl ttl))
          (holders
            (%locked (store)
-             (setf (gethash lane (%lanes store)) record)
+             (setf (gethash (cons lane item) (%lanes store)) record)
              (when path
                (loop for other in (%live-lanes store now)
                      when (and (not (equal (announcement-lane other) lane))
@@ -122,51 +127,67 @@ seconds (default 300)."
     record))
 
 (defmethod heartbeat ((store memory-store) lane
-                      &key (state nil state-p) (pids nil pids-p))
+                      &key (item nil item-p) (state nil state-p) (pids nil pids-p))
   (check-type lane %name)
+  (check-type item %optional-name)
   (when state-p (check-type state (member :working :idle :paused)))
   (when pids-p (check-type pids %plain-list))
   (let* ((now (store-now store))
-         (record
+         (records
            (%locked (store)
-             (let ((old (%live-lane store lane now)))
-               (when old
-                 (setf (gethash lane (%lanes store))
-                       (apply #'%copy-announcement old
-                              :expires-at (+ now (%announcement-ttl old))
-                              (append (when state-p (list :state state))
-                                      (when pids-p (list :pids (copy-list pids)))))))))))
-    (or record
+             (loop for old in (if item-p
+                                  (let ((one (%live-lane store lane item now)))
+                                    (and one (list one)))
+                                  (%live-lane-records store lane now))
+                   collect (setf (gethash (cons lane (announcement-item old)) (%lanes store))
+                                 (apply #'%copy-announcement old
+                                        :expires-at (+ now (%announcement-ttl old))
+                                        (append (when state-p (list :state state))
+                                                (when pids-p (list :pids (copy-list pids))))))))))
+    (or (%by-lane records)
         (error 'lane-not-found :lane lane))))
 
-(defmethod release-lane ((store memory-store) lane)
+(defmethod release-lane ((store memory-store) lane &key (item nil item-p))
   (check-type lane %name)
+  (check-type item %optional-name)
   (let ((now (store-now store)))
     (%locked (store)
-      (let ((live (%live-lane store lane now))
+      (let ((live (if item-p
+                      (let ((one (%live-lane store lane item now)))
+                        (and one (list one)))
+                      (%live-lane-records store lane now)))
             (reservations (%reservations store)))
-        (remhash lane (%lanes store))
-        (loop for key in (loop for key being the hash-keys of reservations
-                                 using (hash-value r)
-                               when (equal (reservation-lane r) lane)
-                                 collect key)
-              do (remhash key reservations))
+        (if item-p
+            (remhash (cons lane item) (%lanes store))
+            (loop for key in (loop for key being the hash-keys of (%lanes store)
+                                   when (equal (car key) lane) collect key)
+                  do (remhash key (%lanes store))))
+        ;; the reservations go with the lane's last record
+        (unless (%live-lane-records store lane now)
+          (loop for key in (loop for key being the hash-keys of reservations
+                                   using (hash-value r)
+                                 when (equal (reservation-lane r) lane)
+                                   collect key)
+                do (remhash key reservations)))
         (and live t)))))
 
-(defmethod find-announcement ((store memory-store) lane)
+(defmethod find-announcement ((store memory-store) lane &key item)
   (check-type lane %name)
+  (check-type item %optional-name)
   (let ((now (store-now store)))
     (%locked (store)
-      (%live-lane store lane now))))
+      (%live-lane store lane item now))))
 
-(defmethod list-announcements ((store memory-store) &key host repo)
+(defmethod list-announcements ((store memory-store) &key host repo lane)
   (check-type host %optional-name)
   (check-type repo %optional-name)
+  (check-type lane %optional-name)
   (let ((now (store-now store)))
     (%by-lane
      (remove-if-not (lambda (a)
                       (and (or (null host) (equal host (announcement-host a)))
-                           (or (null repo) (equal repo (announcement-repo a)))))
+                           (or (null repo) (equal repo (announcement-repo a)))
+                           (or (null lane) (equal lane (announcement-lane a)))))
                     (%locked (store) (%live-lanes store now))))))
 
 (defmethod who ((store memory-store) &key host pid path repo)

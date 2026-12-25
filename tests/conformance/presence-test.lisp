@@ -20,7 +20,7 @@
     (ok (eq :working (c:announcement-state a)))
     (ok (= 1060 (c:announcement-expires-at a)))
     (ok (equal '("fix-42") (lanes (c:list-announcements store))))
-    (ok (equal "fix-42" (c:announcement-lane (c:find-announcement store "fix-42"))))))
+    (ok (equal "fix-42" (c:announcement-lane (c:find-announcement store "fix-42" :item "https://example.org/q/42"))))))
 
 (deftest announce-ttl-overrides-the-lease
   (let* ((store (fresh-store :lease 60))
@@ -52,7 +52,7 @@
   (multiple-value-bind (store advance) (fresh-store :lease 60)
     (c:announce store "l" "mac" :pids '(1))
     (funcall advance 50)
-    (let ((a (c:heartbeat store "l" :state :idle :pids '(1 2))))
+    (let ((a (first (c:heartbeat store "l" :state :idle :pids '(1 2)))))
       (ok (= 1110 (c:announcement-expires-at a)))
       (ok (eq :idle (c:announcement-state a)))
       (ok (equal '(1 2) (c:announcement-pids a))))
@@ -63,12 +63,12 @@
   (multiple-value-bind (store advance) (fresh-store :lease 60)
     (c:announce store "l" "mac" :ttl 10)
     (funcall advance 5)
-    (ok (= 1015 (c:announcement-expires-at (c:heartbeat store "l"))))))
+    (ok (= 1015 (c:announcement-expires-at (first (c:heartbeat store "l")))))))
 
 (deftest heartbeat-without-state-keeps-it
   (let ((store (fresh-store)))
     (c:announce store "l" "mac" :state :paused :pids '(7))
-    (let ((a (c:heartbeat store "l")))
+    (let ((a (first (c:heartbeat store "l"))))
       (ok (eq :paused (c:announcement-state a)))
       (ok (equal '(7) (c:announcement-pids a))))))
 
@@ -91,6 +91,84 @@
     (ok (equal '("b") (lanes (c:list-announcements store))))
     (ok (null (c:release-lane store "a")) "second release → NIL")
     (ok (null (c:release-lane store "never")))))
+
+;;; A lane has one record per item: a lane holding two queue items keeps
+;;; both, and releasing one leaves the other (collab-protocol#11).
+
+(defun items (records)
+  (mapcar #'c:announcement-item records))
+
+(deftest a-lane-has-one-record-per-item
+  (let ((store (fresh-store)))
+    (c:announce store "l" "mac" :item "i2" :repo "b" :path "/w/b")
+    (c:announce store "l" "mac" :item "i1" :repo "a" :path "/w/a")
+    (c:announce store "l" "mac" :repo "none")
+    (ok (equal '(nil "i1" "i2") (items (c:list-announcements store)))
+        "sorted by lane, then item, NIL first")
+    (ok (equal "a" (c:announcement-repo (c:find-announcement store "l" :item "i1"))))
+    (ok (equal "b" (c:announcement-repo (c:find-announcement store "l" :item "i2"))))
+    (ok (equal "none" (c:announcement-repo (c:find-announcement store "l"))) "no item: the NIL record")
+    (ok (null (c:find-announcement store "l" :item "i3")))
+    (c:announce store "l" "mac" :item "i1" :repo "a2")
+    (ok (= 3 (length (c:list-announcements store))) "same lane and item replaces that record only")
+    (ok (equal "a2" (c:announcement-repo (c:find-announcement store "l" :item "i1"))))))
+
+(deftest list-announcements-by-lane
+  (let ((store (fresh-store)))
+    (c:announce store "l" "mac" :item "i1")
+    (c:announce store "l" "mac" :item "i2")
+    (c:announce store "other" "mac" :item "i1")
+    (ok (equal '("i1" "i2") (items (c:list-announcements store :lane "l"))))
+    (ok (equal '("l" "l" "other") (lanes (c:list-announcements store))))
+    (ok (null (c:list-announcements store :lane "ghost")))))
+
+(deftest release-lane-with-an-item-keeps-the-other-items
+  (let ((store (fresh-store)))
+    (c:announce store "l" "mac" :item "i1")
+    (c:announce store "l" "mac" :item "i2")
+    (c:reserve-version store "r" "1.0.0" "l")
+    (ok (eq t (c:release-lane store "l" :item "i1")))
+    (ok (equal '("i2") (items (c:list-announcements store :lane "l"))))
+    (ok (= 1 (length (c:list-reservations store))) "reservations stay while a record is left")
+    (ok (null (c:release-lane store "l" :item "i1")) "second release → NIL")
+    (ok (null (c:release-lane store "l" :item nil)) "the NIL record is an item of its own")
+    (ok (eq t (c:release-lane store "l" :item "i2")))
+    (ok (null (c:list-announcements store)))
+    (ok (null (c:list-reservations store)) "the last record takes the reservations")))
+
+(deftest release-lane-without-an-item-drops-every-record
+  (let ((store (fresh-store)))
+    (c:announce store "l" "mac" :item "i1")
+    (c:announce store "l" "mac" :item "i2")
+    (c:announce store "keep" "mac" :item "i1")
+    (c:reserve-version store "r" "1.0.0" "l")
+    (ok (eq t (c:release-lane store "l")))
+    (ok (equal '("keep") (lanes (c:list-announcements store))))
+    (ok (null (c:list-reservations store)))))
+
+(deftest heartbeat-by-item-or-every-item
+  (multiple-value-bind (store advance) (fresh-store :lease 60)
+    (c:announce store "l" "mac" :item "i1")
+    (c:announce store "l" "mac" :item "i2" :ttl 10)
+    (funcall advance 5)
+    (let ((one (c:heartbeat store "l" :item "i1" :state :idle)))
+      (ok (equal '("i1") (items one)))
+      (ok (= 1065 (c:announcement-expires-at (first one))))
+      (ok (eq :working (c:announcement-state (c:find-announcement store "l" :item "i2")))
+          "the other item is untouched"))
+    (let ((all (c:heartbeat store "l" :pids '(9))))
+      (ok (equal '("i1" "i2") (items all)))
+      (ok (equal '(1065 1015) (mapcar #'c:announcement-expires-at all)) "each keeps its own ttl")
+      (ok (equal '((9) (9)) (mapcar #'c:announcement-pids all))))
+    (ok (signals (setf *sink* (c:heartbeat store "l" :item "i3")) 'c:lane-not-found))
+    (ok (signals (setf *sink* (c:heartbeat store "l" :item nil)) 'c:lane-not-found))))
+
+(deftest the-same-lane-on-two-items-does-not-share-a-checkout
+  (let ((store (fresh-store)))
+    (c:announce store "l" "mac" :item "i1" :path "/w/r")
+    (capture-warnings (warnings c:checkout-shared)
+        (c:announce store "l" "mac" :item "i2" :path "/w/r")
+      (ok (null warnings)))))
 
 (deftest list-announcements-by-host-and-repo-sorted-by-lane
   (let ((store (fresh-store)))

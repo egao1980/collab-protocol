@@ -8,7 +8,7 @@ Related systems: `collab-backend-sql` (the store on `sql-protocol`), `collab-mcp
 
 License: MIT.
 
-Status: **0.2.0, alpha**. Slice 1 is built: the ops below on a thread-safe in-memory store, and a conformance suite for backends. `cl-repo test` runs it (76 cases).
+Status: **0.3.0, alpha**. Slice 1 is built: the ops below on a thread-safe in-memory store, and a conformance suite for backends. `cl-repo test` runs it (82 cases).
 
 ```lisp
 (asdf:load-system "collab-protocol")
@@ -25,6 +25,15 @@ Status: **0.2.0, alpha**. Slice 1 is built: the ops below on a thread-safe in-me
                              :needs '(:os "windows"))
   (collab-protocol:take-task store "win-1" :offers '(:os "windows")))
 ```
+
+### 0.3.0
+
+- A lane has one announcement per item (#11). Releasing one queue claim keeps the lane's other claims. Breaking:
+  - `announce` replaces the (lane, item) record only; NIL is an item of its own.
+  - `(heartbeat store lane &key item state pids)` → the list of refreshed records: ITEM's when given, else every record of the lane.
+  - `(release-lane store lane &key item)`: ITEM's record when given, else every record. Reservations go with the lane's last record.
+  - `(find-announcement store lane &key item)`; `list-announcements` takes `:lane`.
+  - Lists are sorted by `announcement<`: lane, then item, NIL first.
 
 ### 0.2.0
 
@@ -87,12 +96,12 @@ Hosts:
 
 Presence (advisory):
 
-- `(announce store lane host &key repo path item branch pids (state :working) ttl)` → `announcement`, `expires-at` = now + (or ttl lease). The same lane again replaces its record. `state` is one of `:working :idle :paused`, else `type-error`.
-- Another live lane on the same host with the same checkout path (trailing `/` ignored): the record is stored, then `announce` warns `checkout-shared` (readers `checkout-shared-announcement`, `checkout-shared-holders`: the other lanes' names, sorted). Same repo in another path, or another host: no warning.
-- `(heartbeat store lane &key state pids)` → the record, `expires-at` = now + the ttl it was announced with. State and pids change only when given. Unknown or expired lane: `lane-not-found`.
-- `(release-lane store lane)` → T if the lane was live, else NIL. Drops its version reservations. Its tasks stay as they are.
-- `(find-announcement store lane)`, `(list-announcements store &key host repo)` → live records, sorted by lane.
-- `(who store &key host pid path repo)` → live records matching every criterion given, sorted by lane. `pid`: one of the record's pids. `path`: the checkout path itself or a path inside it (`/w/r1/src` is inside `/w/r1`; `/w/r10` is not). No host: any host.
+- `(announce store lane host &key repo path item branch pids (state :working) ttl)` → `announcement`, `expires-at` = now + (or ttl lease). A lane has one record per item (NIL is an item of its own): the same lane and item again replaces that record only. `state` is one of `:working :idle :paused`, else `type-error`.
+- A live record of another lane on the same host with the same checkout path (trailing `/` ignored): the record is stored, then `announce` warns `checkout-shared` (readers `checkout-shared-announcement`, `checkout-shared-holders`: the other lanes' names, sorted). Same repo in another path, or another host: no warning.
+- `(heartbeat store lane &key item state pids)` → the refreshed records, sorted: ITEM's record when ITEM is given (NIL included), else every live record of the lane; each `expires-at` = now + the ttl it was announced with. State and pids change only when given. No such live record: `lane-not-found`.
+- `(release-lane store lane &key item)` → T if a live record was dropped, else NIL. ITEM given (NIL included): that record only; else every record of the lane. The lane's version reservations go with its last record. Its tasks stay as they are.
+- `(find-announcement store lane &key item)` → the live record of LANE for ITEM (default NIL), or NIL. `(list-announcements store &key host repo lane)` → live records, sorted by `announcement<` (lane, then item, NIL first).
+- `(who store &key host pid path repo)` → live records matching every criterion given, sorted by `announcement<`. `pid`: one of the record's pids. `path`: the checkout path itself or a path inside it (`/w/r1/src` is inside `/w/r1`; `/w/r10` is not). No host: any host.
 
 Version reservations (the one place the protocol refuses):
 
