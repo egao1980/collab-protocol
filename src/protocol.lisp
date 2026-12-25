@@ -1,0 +1,144 @@
+(in-package #:collab-protocol)
+
+;;; The store protocol. Backends subclass COLLAB-STORE and specialise every
+;;; op. A method checks its arguments before it writes anything (TYPE-ERROR
+;;; leaves the store unchanged) and signals collab conditions only after
+;;; it has released its store lock or transaction.
+
+(defclass collab-store ()
+  ((clock :initarg :clock :initform #'get-universal-time :reader %store-clock
+          :documentation "Function of no arguments → seconds, a real.")
+   (lease :initarg :lease :initform 300 :reader %store-lease
+          :documentation "Default time to live, in seconds."))
+  (:documentation "Abstract base of collab stores. A store reads time only
+from its clock."))
+
+(defgeneric store-now (store)
+  (:documentation "→ the value of STORE's clock, in seconds.")
+  (:method ((store collab-store))
+    (funcall (%store-clock store))))
+
+(defgeneric store-lease (store)
+  (:documentation "→ STORE's default time to live, in seconds.")
+  (:method ((store collab-store))
+    (%store-lease store)))
+
+;;; Hosts
+
+(defgeneric register-host (store id &key os arch offers)
+  (:documentation "Record host ID with OS, ARCH and OFFERS (a plist of plain
+data, else TYPE-ERROR). Again for the same ID: replaces every field.
+LAST-SEEN is now. → the HOST."))
+
+(defgeneric find-host (store id)
+  (:documentation "→ the HOST with ID, or NIL."))
+
+(defgeneric list-hosts (store)
+  (:documentation "→ every host, sorted by id."))
+
+;;; Presence
+
+(defgeneric announce (store lane host &key repo path item branch pids state ttl)
+  (:documentation "Record LANE on HOST, live until now + (or TTL lease). STATE
+is :WORKING (default), :IDLE or :PAUSED, else TYPE-ERROR. The same lane
+again replaces its record. When another live lane on HOST has the same
+PATH (trailing / ignored), the record is stored, then CHECKOUT-SHARED is
+warned. → the ANNOUNCEMENT."))
+
+(defgeneric heartbeat (store lane &key state pids)
+  (:documentation "Move LANE's expiry to now + the ttl it was announced with;
+change STATE and PIDS only when given. Unknown or expired lane:
+LANE-NOT-FOUND. → the new ANNOUNCEMENT."))
+
+(defgeneric release-lane (store lane)
+  (:documentation "Drop LANE and its version reservations; its tasks stay.
+→ T if the lane was live, else NIL."))
+
+(defgeneric find-announcement (store lane)
+  (:documentation "→ LANE's live ANNOUNCEMENT, or NIL."))
+
+(defgeneric list-announcements (store &key host repo)
+  (:documentation "→ the live announcements on HOST and of REPO (when given),
+sorted by lane."))
+
+(defgeneric who (store &key host pid path repo)
+  (:documentation "→ the live announcements matching every criterion given,
+sorted by lane. PID: one of the record's pids. PATH: the checkout path or
+a path inside it. No HOST: any host."))
+
+;;; Version reservations
+
+(defgeneric reserve-version (store repo version lane &key ttl)
+  (:documentation "Reserve VERSION (dot-separated decimal numbers, else
+TYPE-ERROR) of REPO for LANE until now + (or TTL lease). The holder
+reserving again refreshes it. Held by another live lane: VERSION-HELD;
+published: VERSION-PUBLISHED; nothing changes. Restarts: TAKE-NEXT-VERSION
+reserves the first free version after the refused one, USE-VALUE reserves
+the version it is given. → the RESERVATION."))
+
+(defgeneric release-version (store repo version lane)
+  (:documentation "Drop LANE's reservation of VERSION of REPO. → T if LANE
+held it, else NIL."))
+
+(defgeneric list-reservations (store &key repo)
+  (:documentation "→ the live reservations (of REPO when given), by repo, then
+by version number."))
+
+(defgeneric mark-published (store repo version &key lane host)
+  (:documentation "Record VERSION of REPO as published and drop its
+reservation. Posts a :NOTICE to (:REPO repo), data (:EVENT :PUBLISHED :REPO
+repo :VERSION version). → that MESSAGE."))
+
+(defgeneric version-published-p (store repo version)
+  (:documentation "True when VERSION of REPO is recorded as published."))
+
+(defgeneric mark-repo-created (store repo &key lane host)
+  (:documentation "Post a :NOTICE to :EVERYONE, data (:EVENT :REPO-CREATED
+:REPO repo). → that MESSAGE."))
+
+;;; Board
+
+(defgeneric post-message (store topic kind text &key author host data)
+  (:documentation "Post TEXT on TOPIC with KIND (a BOARD-KIND). A bad topic,
+kind, text or data: TYPE-ERROR, nothing posted. Cursors start at 1 and
+go up by one. Wakes WAIT-MESSAGES callers. → the MESSAGE."))
+
+(defgeneric read-messages (store &key after topics limit)
+  (:documentation "→ the messages with a cursor above AFTER (default 0), in
+cursor order, only those on one of TOPICS when given, at most LIMIT (the
+oldest first); second value: the cursor of the last one, or AFTER."))
+
+(defgeneric wait-messages (store &key after topics limit timeout)
+  (:documentation "As READ-MESSAGES, but wait up to TIMEOUT real seconds
+(default 30) until a matching message exists. Timeout: NIL and AFTER."))
+
+(defgeneric board-cursor (store)
+  (:documentation "→ the newest cursor, 0 on an empty board."))
+
+;;; Work queue
+
+(defgeneric post-task (store what asker &key host item needs data)
+  (:documentation "Queue WHAT (a string) from ASKER on HOST for ITEM. NEEDS (a
+plist) and DATA are plain data, else TYPE-ERROR. → the TASK, state :OPEN,
+ids from 1 up."))
+
+(defgeneric take-task (store lane &key host offers id)
+  (:documentation "Take a task for LANE on HOST. No ID: the oldest open task
+whose needs fit OFFERS (default: the registered host's offers), or NIL.
+ID: that task; unknown: TASK-NOT-FOUND; not open: TASK-ALREADY-TAKEN with
+restart TAKE-NEXT-TASK. → the TASK, now :TAKEN."))
+
+(defgeneric report-result (store id lane outcome &key log ref)
+  (:documentation "Close task ID held by LANE with OUTCOME (:PASS or :FAIL,
+else TYPE-ERROR), LOG and REF. Posts a :NOTICE to (:LANE asker). Not held
+by LANE: TASK-NOT-HELD. → the TASK, now :DONE."))
+
+(defgeneric release-task (store id lane)
+  (:documentation "Put task ID held by LANE back to :OPEN. Not held by LANE:
+TASK-NOT-HELD. → the TASK."))
+
+(defgeneric find-task (store id)
+  (:documentation "→ the TASK with ID, or NIL."))
+
+(defgeneric list-tasks (store &key state asker taker)
+  (:documentation "→ the tasks matching every criterion given, by id."))

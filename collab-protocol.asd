@@ -6,7 +6,12 @@
   :depends-on ((:version "concurrency-protocol" "0.2.0"))
   :pathname "src"
   :serial t
-  :components ((:file "package"))
+  :components ((:file "package")
+               (:file "conditions")
+               (:file "data")
+               (:file "records")
+               (:file "protocol")
+               (:file "memory-store"))
   :in-order-to ((test-op (test-op "collab-protocol/tests"))))
 
 ;;; The store cases, kept apart so that every backend runs them against its
