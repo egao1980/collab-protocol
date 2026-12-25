@@ -1,5 +1,5 @@
 (defsystem "collab-protocol"
-  :version "0.1.0"
+  :version "0.1.1"
   :description "CLOS protocol for agents that share machines and repositories: presence, version reservations, a message board and a work queue"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -27,7 +27,9 @@
                (:file "presence-test")
                (:file "reservation-test")
                (:file "board-test")
-               (:file "queue-test")))
+               (:file "queue-test")
+               (:file "records-test")
+               (:file "signal-test")))
 
 (defsystem "collab-protocol/tests"
   :depends-on ("collab-protocol" "collab-protocol/conformance" (:version "rove" "0.15.1"))

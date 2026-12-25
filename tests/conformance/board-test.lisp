@@ -90,6 +90,18 @@
       (ok (equal '(:event :repo-created :repo "collab-mcp") (c:message-data m))))
     (ok (equal '(1 2) (mapcar #'c:message-cursor (c:read-messages store))))))
 
+(deftest mark-published-again-posts-nothing
+  (let* ((store (fresh-store))
+         (first (c:mark-published store "r" "0.4.0" :lane "a" :host "mac"))
+         (again (c:mark-published store "r" "0.4.0" :lane "b" :host "win")))
+    (ok (= 1 (c:board-cursor store)) "one message on the board")
+    (ok (= (c:message-cursor first) (c:message-cursor again))
+        "the second call returns the first message")
+    (ok (equal "a" (c:message-author again)))
+    (ok (c:version-published-p store "r" "0.4.0"))
+    (c:mark-published store "r" "0.5.0")
+    (ok (= 2 (c:board-cursor store)) "another version posts")))
+
 (deftest messages-are-stored-as-given
   ;; A message is data for its reader: text that looks like an order is kept
   ;; and returned, never acted on.

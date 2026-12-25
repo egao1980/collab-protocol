@@ -64,6 +64,20 @@
    (posted-at :initarg :posted-at :reader task-posted-at :documentation "Store time of the post."))
   (:documentation "A piece of work in the queue. The protocol never runs it."))
 
+(macrolet ((copying (&rest readers)
+             `(progn
+                ,@(loop for (reader class) in readers
+                        collect `(defmethod ,reader :around ((record ,class))
+                                   (copy-tree (call-next-method)))))))
+  ;; A list read from a record is the caller's own: changing it leaves the
+  ;; stored record as it was.
+  (copying (host-offers host)
+           (announcement-pids announcement)
+           (message-topic message)
+           (message-data message)
+           (task-needs task)
+           (task-data task)))
+
 (defun %copy-announcement (old &rest changes)
   "→ a new announcement like OLD with the initargs in CHANGES."
   (apply #'make-instance 'announcement
