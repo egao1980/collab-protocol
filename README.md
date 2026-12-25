@@ -8,9 +8,34 @@ Related systems: `collab-backend-sql` (the store on `sql-protocol`), `collab-mcp
 
 License: MIT.
 
-## Slice 1 brief (contract)
+Status: **0.1.1, alpha**. Slice 1 is built: the ops below on a thread-safe in-memory store, and a conformance suite for backends. `cl-repo test` runs it (73 cases).
 
-Status: contract. Tests in `tests/` fail until the slice is built. `.team-solve/task.md` lists what to build.
+```lisp
+(asdf:load-system "collab-protocol")
+
+(let ((store (collab-protocol:make-memory-store)))
+  (collab-protocol:announce store "fix-42" "mac"
+                            :repo "json-protocol" :path "/w/json-protocol")
+  (collab-protocol:reserve-version store "json-protocol" "0.4.0" "fix-42")
+  ;; another lane wants 0.4.0: refused, the restart takes 0.5.0
+  (handler-bind ((collab-protocol:version-held #'collab-protocol:take-next-version))
+    (collab-protocol:reserve-version store "json-protocol" "0.4.0" "docs-7"))
+  ;; a task for a Windows host; the protocol keeps it and never runs it
+  (collab-protocol:post-task store "Run the suite on Windows." "fix-42"
+                             :needs '(:os "windows"))
+  (collab-protocol:take-task store "win-1" :offers '(:os "windows")))
+```
+
+### 0.1.1
+
+- `mark-published` again for a published version posts nothing and returns the first message (#4).
+- Record readers return copies of their lists: changing one leaves the store alone (#5).
+- `take-task` in the memory store scans only open tasks (#6).
+- Conformance test: conditions are signalled after the store lock is released (#7).
+
+## Slice 1 brief
+
+The contract slice 1 was built against. Kept as the reference for backends.
 
 ### Shape
 
