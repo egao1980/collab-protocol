@@ -27,7 +27,8 @@
                (:file "presence-test")
                (:file "reservation-test")
                (:file "board-test")
-               (:file "queue-test")))
+               (:file "queue-test")
+               (:file "signal-test")))
 
 (defsystem "collab-protocol/tests"
   :depends-on ("collab-protocol" "collab-protocol/conformance" (:version "rove" "0.15.1"))
