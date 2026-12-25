@@ -170,6 +170,15 @@
         (c:announce store "l" "mac" :item "i2" :path "/w/r")
       (ok (null warnings)))))
 
+(deftest a-holder-with-two-items-is-named-once
+  (let ((store (fresh-store)))
+    (c:announce store "first" "mac" :item "i1" :path "/w/r")
+    (c:announce store "first" "mac" :item "i2" :path "/w/r")
+    (capture-warnings (warnings c:checkout-shared)
+        (c:announce store "second" "mac" :path "/w/r")
+      (ok (= 1 (length warnings)))
+      (ok (equal '("first") (c:checkout-shared-holders (first warnings)))))))
+
 (deftest list-announcements-by-host-and-repo-sorted-by-lane
   (let ((store (fresh-store)))
     (c:announce store "zeta" "mac" :repo "r1")
