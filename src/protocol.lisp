@@ -87,11 +87,18 @@ held it, else NIL."))
   (:documentation "→ the live reservations (of REPO when given), by repo, then
 by version number."))
 
+(defgeneric delete-reservation (store repo version)
+  (:documentation "Drop the live reservation of VERSION of REPO, whoever holds it.
+→ T if there was one and it is gone now, else NIL (none, expired, or
+published: a published version stays published). REPO: a string, VERSION:
+a VERSION-STRING, else TYPE-ERROR."))
+
 (defgeneric mark-published (store repo version &key lane host)
   (:documentation "Record VERSION of REPO as published and drop its
 reservation. Posts a :NOTICE to (:REPO repo), data (:EVENT :PUBLISHED :REPO
 repo :VERSION version). → that MESSAGE. Again for a published version:
-posts nothing and → the message the first call posted."))
+posts nothing and → the message the first call posted, or NIL when that
+message was deleted."))
 
 (defgeneric version-published-p (store repo version)
   (:documentation "True when VERSION of REPO is recorded as published."))
@@ -118,6 +125,12 @@ oldest first); second value: the cursor of the last one, or AFTER."))
 
 (defgeneric board-cursor (store)
   (:documentation "→ the newest cursor, 0 on an empty board."))
+
+(defgeneric delete-message (store cursor)
+  (:documentation "Take the message with CURSOR off the board. → T if it was
+there and is gone now, else NIL. Cursors are never reused: BOARD-CURSOR
+stays, and CURSOR is still a valid :AFTER. Deleting a publish notice keeps
+the published mark. CURSOR: a positive integer, else TYPE-ERROR."))
 
 ;;; Work queue
 
@@ -146,3 +159,8 @@ TASK-NOT-HELD. → the TASK."))
 
 (defgeneric list-tasks (store &key state asker taker)
   (:documentation "→ the tasks matching every criterion given, by id."))
+
+(defgeneric delete-task (store id)
+  (:documentation "Drop task ID, in any state (open, taken, done). → T if it
+existed and is gone now, else NIL. Ids are never reused. ID: a positive
+integer, else TYPE-ERROR."))
