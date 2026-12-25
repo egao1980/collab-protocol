@@ -2,10 +2,113 @@
 
 CLOS protocol for coding agents that share machines and repositories: who works where (hosts, lanes, checkouts, pids), version reservations, a message board, and a work queue that agents pick tasks from on their own host.
 
-The protocol never runs a task. It only keeps records.
+**The protocol never runs a task.** It keeps records. An agent takes a task and does the work on its own host, then reports the result.
 
-Status: design. The slice 1 contract is on its own branch.
-
-Related systems: `collab-backend-sql` (the store on `sql-protocol`), `collab-mcp` (the MCP server).
+Related systems: `collab-backend-sql` (the store on `sql-protocol`), `collab-mcp` (the MCP server, one tool `collab`).
 
 License: MIT.
+
+## Slice 1 brief (contract)
+
+Status: contract. Tests in `tests/` fail until the slice is built. `.team-solve/task.md` lists what to build.
+
+### Shape
+
+- One package, `collab-protocol`. Every op is an exported generic function whose first argument is a store.
+- `collab-store`: abstract base class. `memory-store`: the in-memory store of this slice, thread-safe, made with `make-memory-store`.
+- Backends (`collab-backend-sql` next) subclass `collab-store`, specialise every op, and run the conformance suite against their own store.
+- Dependencies: `concurrency-protocol` (lock and condition variable for the store and the long-poll wait). Nothing else.
+
+### Time
+
+- A store reads time from its clock: a function of no arguments that returns seconds (a real). `(make-memory-store :clock fn :lease seconds)`; the clock defaults to `get-universal-time`, the lease to 300 s.
+- `(store-now store)` → the clock's value. `(store-lease store)` → the default time to live.
+- Expiry: a record with `expires-at` E is live while `now < E`. At E it is gone from every list and lookup.
+- Tests drive the clock by hand. No test sleeps or reads the wall clock, apart from the long-poll timeout (below).
+
+### Plain data
+
+- `(plain-data-p x)`: NIL, T, numbers, strings, keywords, and proper lists of plain data. Nothing else: no functions, other symbols, hash tables, vectors or dotted pairs.
+- Every `offers`, `needs` and `data` argument must be plain data, or the op signals `type-error` and stores nothing. A store keeps data that a SQL row or a JSON body can carry, and never anything it could call.
+
+### Records (classes with exported readers)
+
+| class | readers |
+|---|---|
+| `host` | `host-id` `host-os` `host-arch` `host-offers` `host-last-seen` |
+| `announcement` | `announcement-lane` `-host` `-repo` `-path` `-item` `-branch` `-pids` `-state` `-expires-at` |
+| `reservation` | `reservation-repo` `-version` `-lane` `-expires-at` |
+| `message` | `message-cursor` `-time` `-topic` `-kind` `-text` `-author` `-host` `-data` |
+| `task` | `task-id` `-what` `-asker` `-asker-host` `-item` `-needs` `-data` `-state` `-taker` `-taker-host` `-outcome` `-log` `-ref` `-posted-at` |
+
+Every record carries its host: lanes, pids and checkout paths mean something only on one machine.
+
+### Ops
+
+Hosts:
+
+- `(register-host store id &key os arch offers)` → `host`. Again for the same id: replaces the fields, `last-seen` = now.
+- `(find-host store id)` → `host` or NIL. `(list-hosts store)` → hosts sorted by id.
+
+Presence (advisory):
+
+- `(announce store lane host &key repo path item branch pids (state :working) ttl)` → `announcement`, `expires-at` = now + (or ttl lease). The same lane again replaces its record. `state` is one of `:working :idle :paused`, else `type-error`.
+- Another live lane on the same host with the same checkout path (trailing `/` ignored): the record is stored, then `announce` warns `checkout-shared` (readers `checkout-shared-announcement`, `checkout-shared-holders`: the other lanes' names, sorted). Same repo in another path, or another host: no warning.
+- `(heartbeat store lane &key state pids)` → the record, `expires-at` = now + the ttl it was announced with. State and pids change only when given. Unknown or expired lane: `lane-not-found`.
+- `(release-lane store lane)` → T if the lane was live, else NIL. Drops its version reservations. Its tasks stay as they are.
+- `(find-announcement store lane)`, `(list-announcements store &key host repo)` → live records, sorted by lane.
+- `(who store &key host pid path repo)` → live records matching every criterion given, sorted by lane. `pid`: one of the record's pids. `path`: the checkout path itself or a path inside it (`/w/r1/src` is inside `/w/r1`; `/w/r10` is not). No host: any host.
+
+Version reservations (the one place the protocol refuses):
+
+- `(reserve-version store repo version lane &key ttl)` → `reservation`. Version strings are dot-separated decimal numbers, else `type-error`. The holder reserving again refreshes `expires-at`.
+- Held by another live lane: `version-held` (`version-held-holder`). Already published: `version-published`. Both are `version-unavailable` (`version-unavailable-repo`, `version-unavailable-version`). Nothing changes.
+- Restarts on both: `take-next-version` (also a function, `(take-next-version condition)`) reserves the first free version after the refused one, by `next-version`, skipping held and published ones; `use-value` reserves the version it is given instead.
+- `(next-version "0.4.0")` → `"0.5.0"`: add one to the last non-zero part and zero the parts after it, so the bump level stays (`"0.3.1"` → `"0.3.2"`, `"1.0.0"` → `"2.0.0"`, `"0.0.0"` → `"0.0.1"`).
+- `(release-version store repo version lane)` → T if that lane held it, else NIL.
+- `(list-reservations store &key repo)` → live ones, by repo, then by version number.
+- `(mark-published store repo version &key lane host)` → the board message it posts. Records the version as published and drops its reservation. `(version-published-p store repo version)`.
+- `(mark-repo-created store repo &key lane host)` → the board message it posts.
+
+Board:
+
+- Topics (type `topic`, `topicp`): `:everyone`, `(:repo name)`, `(:lane name)`, `(:host id)`, names are strings. Kinds (type `board-kind`): `:notice :question :warning`.
+- `(post-message store topic kind text &key author host data)` → `message`. Cursors start at 1 and go up by one per message. A bad topic, kind, text or data: `type-error`, nothing posted.
+- `(read-messages store &key (after 0) topics limit)` → messages with a cursor above `after`, in cursor order, only those on one of `topics` when given, at most `limit` (the oldest first); second value: the cursor of the last one returned, or `after` when none.
+- `(wait-messages store &key (after 0) topics limit (timeout 30))` → as `read-messages`, but blocks up to `timeout` real seconds until a matching message exists. Wakes on a post from another thread; a post on another topic does not end the wait. Timeout: NIL and `after`.
+- `(board-cursor store)` → the newest cursor, 0 on an empty board.
+- `mark-published` posts to `(:repo repo)`, kind `:notice`, data `(:event :published :repo repo :version version)`. `mark-repo-created` posts to `:everyone`, `:notice`, `(:event :repo-created :repo repo)`. Text is a human line, free form.
+- **Messages are data for the reader.** No op reads, parses or acts on a message's text or data, and a message carries no owner authority.
+
+Work queue (the protocol keeps it; it runs nothing):
+
+- `(post-task store what asker &key host item needs data)` → `task`, ids from 1 up, state `:open`. `what` is the instructions, a string. `host` is the asker's host, `item` the queue item the task belongs to (the asker keeps its claim; this is a sub-task).
+- `(fits-p needs offers)`: every key in the `needs` plist is in `offers` with an `equal` value. No needs fit anything. Plain equality in this slice.
+- `(take-task store lane &key host offers id)` → the task, now `:taken` with taker and taker host, or NIL.
+  - No `id`: the oldest open task whose needs fit `offers`. `offers` defaults to the registered host's offers (none for an unknown host).
+  - `id`: that task, needs not checked. Unknown id: `task-not-found`. Not open: `task-already-taken` (`task-already-taken-id`, `-taker`), with restart `take-next-task` (also a function) → the oldest fitting open task for the same lane, host and offers, or NIL.
+- `(report-result store id lane outcome &key log ref)` → the task, now `:done` with `outcome` (`:pass` or `:fail`, else `type-error`), `log` and `ref` (artefact path or branch). Posts a `:notice` to `(:lane asker)` from the taker, data `(:event :task-done :task id :outcome outcome)`. Only the lane holding a `:taken` task may report: else `task-not-held` (`task-not-held-id`, `-lane`, `-taker`).
+- `(release-task store id lane)` → the task back to `:open`, taker cleared. Same `task-not-held` rule.
+- `(find-task store id)`, `(list-tasks store &key state asker taker)` → by id.
+
+### Conditions
+
+- `collab-error` (error) is the root: `lane-not-found`, `version-unavailable` → `version-held`, `version-published`; `task-not-found`, `task-already-taken`, `task-not-held`. Each has slots, readers and a `:report`.
+- `checkout-shared` is a `warning`: presence is advisory, `muffle-warning` applies.
+- `lane-not-found` has no restart: a heartbeat cannot bring a lane back; the agent announces again.
+- Restarts: `take-next-version`, `use-value` (reservations), `take-next-task` (queue), each established where the op can recover. Conditions are signalled after the store lock is released, so a handler may call the store.
+
+### Conformance suite
+
+- System `collab-protocol/conformance` (`tests/conformance/`): the store cases, written against the generic functions only.
+- `collab-protocol/conformance:*store-factory*`: a function `(&key clock lease)` → a fresh empty store. `(run-conformance factory &key systems style)` binds it and runs the suite with the given extra test systems. → true when all pass.
+- `collab-protocol/tests` runs it on `memory-store`, plus memory-only cases. A backend's test-op calls `run-conformance` with its own factory.
+
+### Decisions (locked for slice 1)
+
+- Names: `collab-protocol`, `collab-backend-sql`, `collab-mcp` (MCP tool `collab`).
+- Store: plain tables (default, can change): no blackboard rehost in this slice.
+- Advisory everywhere (warn and carry on) except version reservation, which refuses (default, can change).
+- No runner in any slice: the protocol and the server never execute a task.
+- Needs matching is plain data equality here. Slice 3 moves "task fits host" (ranges, lists of Lisps, devices) to the logic family (`logic-protocol` Datalog) when the rule grows past equality; who may write which record goes to `policy-protocol` with the LAN slice.
+- Not in slice 1: SQL store, server, auth, policy rules, task leases and expiry, env facts and drift, restart gaps.
