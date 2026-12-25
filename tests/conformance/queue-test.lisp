@@ -144,6 +144,20 @@
       (ok (null (c:task-taker-host task))))
     (ok (equal "b" (c:task-taker (c:take-task store "b"))) "another lane can take it now")))
 
+(deftest a-released-task-goes-back-in-id-order
+  (let ((store (fresh-store)))
+    (dotimes (i 4) (c:post-task store (format nil "t~D" (1+ i)) "asker"))
+    (c:take-task store "a" :id 1)
+    (c:take-task store "a" :id 2)
+    (c:take-task store "a" :id 3)
+    (c:report-result store 3 "a" :pass)
+    (c:release-task store 2 "a")
+    (ok (= 2 (c:task-id (c:take-task store "b"))) "the released task, older than 4")
+    (ok (= 4 (c:task-id (c:take-task store "b"))))
+    (ok (null (c:take-task store "b")) "done and taken tasks are not offered")
+    (c:release-task store 1 "a")
+    (ok (= 1 (c:task-id (c:take-task store "c"))))))
+
 (deftest list-tasks-by-state-asker-and-taker
   (let ((store (fresh-store)))
     (c:post-task store "1" "x")

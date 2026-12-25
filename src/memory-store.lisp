@@ -16,7 +16,9 @@
    (published :initform (make-hash-table :test #'equal) :reader %published)
    (messages :initform (make-array 16 :adjustable t :fill-pointer 0) :reader %messages)
    (tasks :initform (make-hash-table) :reader %tasks)
-   (task-counter :initform 0 :accessor %task-counter))
+   (task-counter :initform 0 :accessor %task-counter)
+   (open-ids :initform '() :accessor %open-ids
+             :documentation "Ids of the open tasks, ascending."))
   (:documentation "Thread-safe in-memory COLLAB-STORE. Make it with
 MAKE-MEMORY-STORE."))
 
@@ -395,6 +397,10 @@ the last one, or AFTER."
 
 ;;; Work queue
 
+(defun %reopen-locked (store id)
+  "Under the lock: put ID among the open task ids, in order."
+  (setf (%open-ids store) (merge 'list (list id) (%open-ids store) #'<)))
+
 (defmethod post-task ((store memory-store) what asker &key host item needs data)
   (check-type what string)
   (check-type asker %name)
@@ -405,6 +411,7 @@ the last one, or AFTER."
   (let ((now (store-now store)))
     (%locked (store)
       (let ((id (incf (%task-counter store))))
+        (%reopen-locked store id)
         (setf (gethash id (%tasks store))
               (make-instance 'task :id id :what what :asker asker :asker-host host
                                    :item item :needs (copy-tree needs)
@@ -413,17 +420,16 @@ the last one, or AFTER."
 
 (defun %take-locked (store task lane host)
   "Under the lock: store TASK as taken by LANE on HOST. → the new task."
+  (setf (%open-ids store) (delete (task-id task) (%open-ids store)))
   (setf (gethash (task-id task) (%tasks store))
         (%copy-task task :state :taken :taker lane :taker-host host)))
 
 (defun %take-oldest-locked (store lane host offers)
   "Under the lock: take the oldest open task whose needs fit OFFERS. → the
-task or NIL."
-  (loop for id from 1 to (%task-counter store)
+task or NIL. Scans the open tasks only."
+  (loop for id in (%open-ids store)
         for task = (gethash id (%tasks store))
-        when (and task
-                  (eq :open (task-state task))
-                  (fits-p (task-needs task) offers))
+        when (fits-p (task-needs task) offers)
           do (return (%take-locked store task lane host))))
 
 (defmethod take-task ((store memory-store) lane &key host (offers nil offers-p) id)
@@ -498,9 +504,11 @@ task or NIL."
                (refusal (%held-refusal old id lane)))
           (if refusal
               (values nil refusal)
-              (values (setf (gethash id (%tasks store))
-                            (%copy-task old :state :open :taker nil :taker-host nil))
-                      nil))))
+              (progn
+                (%reopen-locked store id)
+                (values (setf (gethash id (%tasks store))
+                              (%copy-task old :state :open :taker nil :taker-host nil))
+                        nil)))))
     (when refusal
       (error refusal))
     task))
