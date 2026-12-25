@@ -29,7 +29,8 @@
                (:file "board-test")
                (:file "queue-test")
                (:file "records-test")
-               (:file "signal-test")))
+               (:file "signal-test")
+               (:file "delete-test")))
 
 (defsystem "collab-protocol/tests"
   :depends-on ("collab-protocol" "collab-protocol/conformance" (:version "rove" "0.15.1"))

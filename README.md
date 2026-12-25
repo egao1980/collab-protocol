@@ -160,3 +160,35 @@ Work queue (the protocol keeps it; it runs nothing):
 - No runner in any slice: the protocol and the server never execute a task.
 - Needs matching is plain data equality here. Slice 3 moves "task fits host" (ranges, lists of Lisps, devices) to the logic family (`logic-protocol` Datalog) when the rule grows past equality; who may write which record goes to `policy-protocol` with the LAN slice.
 - Not in slice 1: SQL store, server, auth, policy rules, task leases and expiry, env facts and drift, restart gaps.
+
+## Delete brief (#12, 0.4.0)
+
+Test data written to a live store (a smoke-test reservation, a board message, a task) can be removed by id. Three generic functions, on every store; `tests/conformance/delete-test.lisp` (11 cases) is the spec.
+
+### API
+
+- `(delete-message store cursor)` → T if a message with CURSOR was on the board and is gone now, else NIL. CURSOR: a positive integer, else `type-error`.
+- `(delete-task store id)` → T if task ID existed (any state: open, taken, done) and is gone now, else NIL. ID: a positive integer, else `type-error`.
+- `(delete-reservation store repo version)` → T if a live reservation of VERSION of REPO existed, whoever held it, and is gone now, else NIL. REPO a string, VERSION a `version-string`, else `type-error`.
+- Exported from `collab-protocol` (already in `src/package.lisp`), with a `defgeneric` and docstring in `src/protocol.lisp` and methods on `memory-store`.
+
+### Behaviour
+
+- Cursors and task ids are never reused: `board-cursor` stays where it was, the next post or task gets the next number. A deleted cursor is still a valid `:after`.
+- A deleted message is gone from `read-messages` and `wait-messages`. A deleted task is gone from `find-task`, `list-tasks` and the open queue; `take-task :id`, `release-task` and `report-result` on it signal `task-not-found`.
+- `delete-reservation` frees the version: another lane may reserve it at once. An expired reservation counts as gone (NIL). A published version is not a reservation: `delete-reservation` answers NIL and the version stays published.
+- Deleting a publish notice keeps the published mark: `version-published-p` stays true, `reserve-version` still refuses with `version-published`, and `mark-published` again posts nothing and returns NIL (the first message is gone).
+- Nothing else changes: hosts, announcements, other messages, tasks and reservations stay.
+- Deletes signal no `collab-error`: a missing record is NIL.
+
+### Decisions (locked)
+
+- Three functions named after the record (`delete-message`, `delete-task`, `delete-reservation`), not one function with a kind argument.
+- By id only: no bulk delete, no filter, no "delete all of a lane".
+- No authority check here: who may delete goes to `policy-protocol` with the LAN slice, like every other write.
+- No backward-compat shims. Version 0.4.0 (new API).
+
+### After this
+
+- collab-backend-sql: the three methods on `sql-store` (`DELETE … WHERE`), so its conformance run stays green; minor bump.
+- collab-mcp: ops `delete-message` (**cursor**), `delete-task` (**id**), `delete-reservation` (**repo**, **version**) on the same functions, results `{"deleted":bool}`; a demo row.
