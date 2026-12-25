@@ -123,7 +123,7 @@ seconds (default 300)."
                        collect (announcement-lane other))))))
     (when holders
       (warn 'checkout-shared :announcement record
-                             :holders (sort holders #'string<)))
+                             :holders (sort (remove-duplicates holders :test #'equal) #'string<)))
     record))
 
 (defmethod heartbeat ((store memory-store) lane

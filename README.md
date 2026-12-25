@@ -8,7 +8,7 @@ Related systems: `collab-backend-sql` (the store on `sql-protocol`), `collab-mcp
 
 License: MIT.
 
-Status: **0.3.0, alpha**. Slice 1 is built: the ops below on a thread-safe in-memory store, and a conformance suite for backends. `cl-repo test` runs it (82 cases).
+Status: **0.3.1, alpha**. Slice 1 is built: the ops below on a thread-safe in-memory store, and a conformance suite for backends. `cl-repo test` runs it (83 cases).
 
 ```lisp
 (asdf:load-system "collab-protocol")
@@ -25,6 +25,10 @@ Status: **0.3.0, alpha**. Slice 1 is built: the ops below on a thread-safe in-me
                              :needs '(:os "windows"))
   (collab-protocol:take-task store "win-1" :offers '(:os "windows")))
 ```
+
+### 0.3.1
+
+- `checkout-shared-holders` names a lane once, however many items it holds on that path (#14).
 
 ### 0.3.0
 
