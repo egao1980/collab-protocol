@@ -28,6 +28,7 @@
                (:file "reservation-test")
                (:file "board-test")
                (:file "queue-test")
+               (:file "records-test")
                (:file "signal-test")))
 
 (defsystem "collab-protocol/tests"

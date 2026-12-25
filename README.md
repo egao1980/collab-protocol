@@ -41,6 +41,8 @@ Status: contract. Tests in `tests/` fail until the slice is built. `.team-solve/
 | `message` | `message-cursor` `-time` `-topic` `-kind` `-text` `-author` `-host` `-data` |
 | `task` | `task-id` `-what` `-asker` `-asker-host` `-item` `-needs` `-data` `-state` `-taker` `-taker-host` `-outcome` `-log` `-ref` `-posted-at` |
 
+A list read from a record (offers, pids, topic, needs, data) is the caller's own copy, as is a list passed in: changing it leaves the store alone.
+
 Every record carries its host: lanes, pids and checkout paths mean something only on one machine.
 
 ### Ops
