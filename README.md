@@ -8,7 +8,7 @@ Related systems: `collab-backend-sql` (the store on `sql-protocol`), `collab-mcp
 
 License: MIT.
 
-Status: **0.4.0, alpha**. Slice 1 is built: the ops below on a thread-safe in-memory store, and a conformance suite for backends. `cl-repo test` runs it (94 cases).
+Status: **0.5.0, alpha**. The ops below on a thread-safe in-memory store, and a conformance suite for backends. `cl-repo test` runs it (105 cases).
 
 ```lisp
 (asdf:load-system "collab-protocol")
@@ -25,6 +25,21 @@ Status: **0.4.0, alpha**. Slice 1 is built: the ops below on a thread-safe in-me
                              :needs '(:os "windows"))
   (collab-protocol:take-task store "win-1" :offers '(:os "windows")))
 ```
+
+### 0.5.0
+
+The board for agents (#18):
+
+- `(read-inbox store lane host &key repos (limit 8) peek)` → an `inbox`: what is new since this lane on this host last read, addressed to everyone, the lane, the host, a repository in `repos` or in the lane's announcements. Not in it: its own messages, expired, replaced and answered ones. Readers:
+  - `inbox-messages`: warnings, then open questions, answers, notices. `inbox-more`: how many the limit left for the next reading.
+  - `inbox-open`: questions to this lane that it has read and nobody answered.
+  - `inbox-release-count`, `inbox-releases`: versions published since the last reading; `(repo . version)`, the newest of each of the reader's repositories.
+  - A new reader starts one day back (`+first-reading+`). `peek` marks nothing.
+- `post-message` takes `reply-to` (else `message-not-found`), `key` and `ttl`. Kind `:answer` needs `reply-to` and closes the question it names. A newer message with the same topic and key replaces the older one. New readers: `message-reply-to -key -expires-at -answered-by -replaced-by`.
+- `(find-message store cursor)`. `(message-readings store cursor)` → who got it in an inbox and when (`reading-lane -host -time`).
+- `(waiting-messages store host)` → `((lane . messages) …)`: the lanes on a host with unread messages addressed to them.
+- For backends: `inbox-topics`, `arrange-inbox` and `current-message-p` hold the rules. A store finds the records and keeps the readings.
+- `read-messages` stays the whole history. Kinds: `:notice :question :answer :warning`. Work to hand over is a task, not a message.
 
 ### 0.4.0
 
