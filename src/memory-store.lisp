@@ -15,6 +15,11 @@
    (reservations :initform (make-hash-table :test #'equal) :reader %reservations)
    (published :initform (make-hash-table :test #'equal) :reader %published)
    (messages :initform (make-array 16 :adjustable t :fill-pointer 0) :reader %messages)
+   (readers :initform (make-hash-table :test #'equal) :reader %readers
+            :documentation "(LANE . HOST) → (TIME SEEN RELEASES): the last reading, the cursor
+up to which nothing is unread, and the cursor of the last release counted.")
+   (readings :initform (make-hash-table) :reader %readings
+             :documentation "Cursor → its READINGs, newest first.")
    (tasks :initform (make-hash-table) :reader %tasks)
    (task-counter :initform 0 :accessor %task-counter)
    (open-ids :initform '() :accessor %open-ids
@@ -39,6 +44,10 @@ seconds (default 300)."
 (deftype %name () 'string)
 (deftype %optional-name () '(or null string))
 (deftype %ttl () '(or null (real 0)))
+
+(defun %name-list-p (x)
+  (and (listp x) (every #'stringp x)))
+(deftype %name-list () '(satisfies %name-list-p))
 
 (defun %by-lane (records)
   (sort records #'announcement<))
@@ -321,14 +330,26 @@ after it. → the reservation, or NIL and the refusal condition."
 
 ;;; Board
 
-(defun %post-locked (store now topic kind text author host data)
+(defun %post-locked (store now topic kind text author host data &key reply-to key ttl)
   "Under the lock: append a message, wake every waiter. → the message."
   (let* ((messages (%messages store))
+         (cursor (1+ (fill-pointer messages)))
          (message (make-instance 'message
-                                 :cursor (1+ (fill-pointer messages))
+                                 :cursor cursor
                                  :time now :topic (copy-tree topic) :kind kind
                                  :text text :author author :host host
-                                 :data (copy-tree data))))
+                                 :data (copy-tree data) :reply-to reply-to :key key
+                                 :expires-at (and ttl (+ now ttl)))))
+    (when key
+      (loop for index from 0 below (fill-pointer messages)
+            for old = (aref messages index)
+            when (and old (equal key (message-key old)) (null (message-replaced-by old))
+                      (equal topic (message-topic old)))
+              do (setf (aref messages index) (%copy-message old :replaced-by cursor))))
+    (when (eq kind :answer)
+      (let ((question (%message-at store reply-to)))
+        (when (and (eq :question (message-kind question)) (null (message-answered-by question)))
+          (setf (aref messages (1- reply-to)) (%copy-message question :answered-by cursor)))))
     (vector-push-extend message messages)
     (concurrency-protocol:condition-broadcast (%wakeup store))
     message))
@@ -376,16 +397,25 @@ posted). A deleted message leaves NIL in its cell: the cursor is the index
                     lane host
                     (list :event :repo-created :repo repo)))))
 
-(defmethod post-message ((store memory-store) topic kind text &key author host data)
+(defmethod post-message ((store memory-store) topic kind text
+                         &key author host data reply-to key ttl)
   (check-type topic topic)
   (check-type kind board-kind)
   (check-type text string)
   (check-type author %optional-name)
   (check-type host %optional-name)
   (check-type data %plain-data)
+  (check-type key %optional-name)
+  (check-type ttl %ttl)
+  (if (eq kind :answer)
+      (check-type reply-to (integer 1))
+      (check-type reply-to (or null (integer 1))))
   (let ((now (store-now store)))
-    (%locked (store)
-      (%post-locked store now topic kind text author host data))))
+    (or (%locked (store)
+          (when (or (null reply-to) (%message-at store reply-to))
+            (%post-locked store now topic kind text author host data
+                          :reply-to reply-to :key key :ttl ttl)))
+        (error 'message-not-found :cursor reply-to))))
 
 (defun %read-locked (store after topics limit)
   "Under the lock: → the matching messages after AFTER and the cursor of
@@ -442,8 +472,117 @@ the last one, or AFTER. Deleted cells are skipped and not counted."
   (check-type cursor (integer 1))
   (%locked (store)
     (when (%message-at store cursor)
-      (setf (aref (%messages store) (1- cursor)) nil)
+      (let ((messages (%messages store)))
+        (setf (aref messages (1- cursor)) nil)
+        (remhash cursor (%readings store))
+        ;; what it answered is open again, what it replaced is news again
+        (dotimes (index (fill-pointer messages))
+          (let ((old (aref messages index)))
+            (when old
+              (when (eql cursor (message-answered-by old))
+                (setf (aref messages index) (%copy-message old :answered-by nil)))
+              (when (eql cursor (message-replaced-by old))
+                (setf (aref messages index) (%copy-message old :replaced-by nil)))))))
       t)))
+
+(defmethod find-message ((store memory-store) cursor)
+  (check-type cursor (integer 1))
+  (%locked (store)
+    (%message-at store cursor)))
+
+;;; Inbox
+
+(defun %messages-where (store after test)
+  "Under the lock: → the messages with a cursor above AFTER that TEST likes, in order."
+  (loop with messages = (%messages store)
+        for index from after below (fill-pointer messages)
+        for message = (aref messages index)
+        when (and message (funcall test message))
+          collect message))
+
+(defun %reader (store lane host now)
+  "Under the lock: → the cursors SEEN and RELEASES of LANE on HOST."
+  (destructuring-bind (&optional time seen releases)
+      (gethash (cons lane host) (%readers store))
+    (if time
+        (values seen releases)
+        (let* ((start (- now +first-reading+))
+               (first (find-if (lambda (m) (and m (> (message-time m) start)))
+                               (%messages store)))
+               (cursor (if first
+                           (1- (message-cursor first))
+                           (fill-pointer (%messages store)))))
+          (values cursor cursor)))))
+
+(defun %read-by-p (store cursor lane host)
+  "Under the lock: true when LANE on HOST has read the message with CURSOR."
+  (some (lambda (r) (and (equal lane (reading-lane r)) (equal host (reading-host r))))
+        (gethash cursor (%readings store))))
+
+(defun %unread (store seen topics lane host)
+  "Under the lock: → the messages on TOPICS after SEEN that LANE on HOST has not read."
+  (%messages-where store seen
+                   (lambda (m)
+                     (and (member (message-topic m) topics :test #'equal)
+                          (not (%read-by-p store (message-cursor m) lane host))))))
+
+(defmethod read-inbox ((store memory-store) lane host &key repos (limit 8) peek)
+  (check-type lane %name)
+  (check-type host %name)
+  (check-type repos %name-list)
+  (check-type limit (integer 1))
+  (let ((now (store-now store)))
+    (%locked (store)
+      (multiple-value-bind (seen counted) (%reader store lane host now)
+        (let* ((repos (append repos (remove nil (mapcar #'announcement-repo
+                                                        (%live-lane-records store lane now)))))
+               (inbox (arrange-inbox
+                       (%unread store seen (inbox-topics lane host repos) lane host)
+                       (%messages-where store 0
+                                        (lambda (m)
+                                          (and (eq :question (message-kind m))
+                                               (equal (list :lane lane) (message-topic m))
+                                               (%read-by-p store (message-cursor m) lane host))))
+                       (%messages-where store counted #'release-message-p)
+                       :lane lane :host host :repos repos :now now :limit limit))
+               (newest (fill-pointer (%messages store))))
+          (unless peek
+            (dolist (message (inbox-messages inbox))
+              (push (make-instance 'reading :lane lane :host host :time now)
+                    (gethash (message-cursor message) (%readings store))))
+            (setf (gethash (cons lane host) (%readers store))
+                  (list now (if (zerop (inbox-more inbox)) newest seen) newest)))
+          inbox)))))
+
+(defmethod message-readings ((store memory-store) cursor)
+  (check-type cursor (integer 1))
+  (multiple-value-bind (found readings)
+      (%locked (store)
+        (values (%message-at store cursor) (gethash cursor (%readings store))))
+    (unless found
+      (error 'message-not-found :cursor cursor))
+    (reverse readings)))
+
+(defmethod waiting-messages ((store memory-store) host)
+  (check-type host %name)
+  (let ((now (store-now store))
+        (lanes '()))
+    (%locked (store)
+      (dolist (record (%live-lanes store now))
+        (when (equal host (announcement-host record))
+          (pushnew (announcement-lane record) lanes :test #'equal)))
+      (maphash (lambda (reader state)
+                 (when (and (equal host (cdr reader)) (> (first state) (- now +first-reading+)))
+                   (pushnew (car reader) lanes :test #'equal)))
+               (%readers store))
+      (loop for lane in (sort lanes #'string<)
+            for unread = (%unread store (%reader store lane host now) (list (list :lane lane))
+                                  lane host)
+            for inbox = (and unread
+                             (arrange-inbox unread '() '() :lane lane :host host :now now
+                                                           :limit (length unread)))
+            when (and inbox (inbox-messages inbox))
+              collect (cons lane (inbox-messages inbox))))))
 
 ;;; Work queue
 

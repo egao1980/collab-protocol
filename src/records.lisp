@@ -44,7 +44,17 @@
    (text :initarg :text :reader message-text :documentation "Human text, never acted on.")
    (author :initarg :author :initform nil :reader message-author :documentation "Author lane or NIL.")
    (host :initarg :host :initform nil :reader message-host :documentation "Author host or NIL.")
-   (data :initarg :data :initform nil :reader message-data :documentation "Plain data or NIL."))
+   (data :initarg :data :initform nil :reader message-data :documentation "Plain data or NIL.")
+   (reply-to :initarg :reply-to :initform nil :reader message-reply-to
+             :documentation "Cursor of the message this one replies to, or NIL.")
+   (key :initarg :key :initform nil :reader message-key
+        :documentation "A string or NIL. A newer message with the same topic and key replaces this one.")
+   (expires-at :initarg :expires-at :initform nil :reader message-expires-at
+               :documentation "Store time from which it is no news, or NIL.")
+   (answered-by :initarg :answered-by :initform nil :reader message-answered-by
+                :documentation "Of a question: the cursor of its first answer, or NIL.")
+   (replaced-by :initarg :replaced-by :initform nil :reader message-replaced-by
+                :documentation "Cursor of the message that took its place, or NIL."))
   (:documentation "A message on the board: data for its reader."))
 
 (defclass task ()
@@ -100,6 +110,19 @@
                        :pids (announcement-pids old) :state (announcement-state old)
                        :expires-at (announcement-expires-at old)
                        :ttl (%announcement-ttl old)))))
+
+(defun %copy-message (old &rest changes)
+  "→ a new message like OLD with the initargs in CHANGES."
+  (apply #'make-instance 'message
+         (append changes
+                 (list :cursor (message-cursor old) :time (message-time old)
+                       :topic (message-topic old) :kind (message-kind old)
+                       :text (message-text old) :author (message-author old)
+                       :host (message-host old) :data (message-data old)
+                       :reply-to (message-reply-to old) :key (message-key old)
+                       :expires-at (message-expires-at old)
+                       :answered-by (message-answered-by old)
+                       :replaced-by (message-replaced-by old)))))
 
 (defun %copy-task (old &rest changes)
   "→ a new task like OLD with the initargs in CHANGES."

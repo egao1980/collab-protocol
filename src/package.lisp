@@ -125,4 +125,29 @@ work queue. Ops are generic functions on a store. Nothing here runs a task.")
    #:checkout-shared-holders
    ;; restarts (besides CLHS use-value)
    #:take-next-version
-   #:take-next-task))
+   #:take-next-task
+   #:message-reply-to
+   #:message-key
+   #:message-expires-at
+   #:message-answered-by
+   #:message-replaced-by
+   #:find-message
+   #:message-not-found
+   #:message-not-found-cursor
+   #:inbox
+   #:inbox-messages
+   #:inbox-more
+   #:inbox-open
+   #:inbox-release-count
+   #:inbox-releases
+   #:read-inbox
+   #:reading
+   #:reading-lane
+   #:reading-host
+   #:reading-time
+   #:message-readings
+   #:waiting-messages
+   #:+first-reading+
+   #:inbox-topics
+   #:arrange-inbox
+   #:current-message-p))

@@ -109,10 +109,15 @@ message was deleted."))
 
 ;;; Board
 
-(defgeneric post-message (store topic kind text &key author host data)
+(defgeneric post-message (store topic kind text &key author host data reply-to key ttl)
   (:documentation "Post TEXT on TOPIC with KIND (a BOARD-KIND). A bad topic,
 kind, text or data: TYPE-ERROR, nothing posted. Cursors start at 1 and
-go up by one. Wakes WAIT-MESSAGES callers. → the MESSAGE."))
+go up by one. Wakes WAIT-MESSAGES callers. → the MESSAGE.
+
+REPLY-TO: the cursor of the message this one replies to, else MESSAGE-NOT-FOUND. An
+:ANSWER needs it, and closes the question it names. KEY (a string): the older message with
+the same topic and key is replaced: it stays in READ-MESSAGES and is in no inbox any more.
+TTL (seconds): the message is in no inbox after that."))
 
 (defgeneric read-messages (store &key after topics limit)
   (:documentation "→ the messages with a cursor above AFTER (default 0), in
@@ -131,6 +136,26 @@ oldest first); second value: the cursor of the last one, or AFTER."))
 there and is gone now, else NIL. Cursors are never reused: BOARD-CURSOR
 stays, and CURSOR is still a valid :AFTER. Deleting a publish notice keeps
 the published mark. CURSOR: a positive integer, else TYPE-ERROR."))
+
+(defgeneric find-message (store cursor)
+  (:documentation "→ the MESSAGE with CURSOR, or NIL."))
+
+(defgeneric read-inbox (store lane host &key repos limit peek)
+  (:documentation "→ the INBOX of LANE on HOST: what is new on the board since its own
+last reading and addressed to everyone, to LANE, to HOST or to a repository in REPOS or in
+LANE's live announcements. Its own messages, and expired, replaced or answered ones, are not
+in it. At most LIMIT (default 8) messages, warnings and open questions first; the others
+come with the next reading. Releases are counted, not listed. The messages returned count as
+read by LANE on HOST, unless PEEK. A new reader starts one day back."))
+
+(defgeneric message-readings (store cursor)
+  (:documentation "→ the READINGs of the message with CURSOR, oldest first: who got it
+in an inbox. No such message: MESSAGE-NOT-FOUND."))
+
+(defgeneric waiting-messages (store host)
+  (:documentation "→ a list of (LANE . MESSAGES), by lane: for each lane with a live
+announcement on HOST, and each that read its inbox there in the last day, the unread news
+addressed to that lane. Lanes without any are left out. Marks nothing."))
 
 ;;; Work queue
 

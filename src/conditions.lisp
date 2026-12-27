@@ -53,6 +53,13 @@ USE-VALUE."))
              (format stream "No task with id ~S." (task-not-found-id condition))))
   (:documentation "No task has that id."))
 
+(define-condition message-not-found (collab-error)
+  ((cursor :initarg :cursor :reader message-not-found-cursor
+           :documentation "The cursor asked for."))
+  (:report (lambda (condition stream)
+             (format stream "No message ~S on the board." (message-not-found-cursor condition))))
+  (:documentation "No message has that cursor, or it was deleted."))
+
 (define-condition task-already-taken (collab-error)
   ((id :initarg :id :reader task-already-taken-id
        :documentation "The task id.")

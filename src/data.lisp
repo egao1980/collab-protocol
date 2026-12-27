@@ -48,8 +48,9 @@ circular lists are refused."
   '(satisfies topicp))
 
 (deftype board-kind ()
-  "The kind of a board message."
-  '(member :notice :question :warning))
+  "The kind of a board message. A question is open until an answer names it. Work to hand
+over is a task (POST-TASK), not a message."
+  '(member :notice :question :answer :warning))
 
 (defun %topic-list-p (x)
   (and (listp x)
