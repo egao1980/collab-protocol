@@ -1,18 +1,22 @@
 (defsystem "collab-protocol"
-  :version "0.6.0"
+  :version "0.7.0"
   :description "CLOS protocol for agents that share machines and repositories: presence, version reservations, a message board and a work queue"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "concurrency-protocol" "0.2.0"))
+  :depends-on ((:version "concurrency-protocol" "0.2.0")
+               (:version "logic-protocol" "0.11.0")
+               (:version "logic-backend-datalog" "0.8.2"))
   :pathname "src"
   :serial t
   :components ((:file "package")
                (:file "conditions")
                (:file "data")
                (:file "records")
+               (:file "rules")
                (:file "inbox")
                (:file "protocol")
                (:file "rows")
+               (:file "bids")
                (:file "memory-store"))
   :in-order-to ((test-op (test-op "collab-protocol/tests"))))
 
@@ -31,6 +35,7 @@
                (:file "board-test")
                (:file "inbox-test")
                (:file "queue-test")
+               (:file "bid-test")
                (:file "records-test")
                (:file "signal-test")
                (:file "delete-test")

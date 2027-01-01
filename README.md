@@ -8,7 +8,7 @@ Related systems: `collab-backend-sql` (the store on `sql-protocol`), `collab-mcp
 
 License: MIT.
 
-Status: **0.6.0, alpha**. The ops below on a thread-safe in-memory store, and a conformance suite for backends. `cl-repo test` runs it (133 cases).
+Status: **0.7.0, alpha**. The ops below on a thread-safe in-memory store, and a conformance suite for backends. `cl-repo test` runs it (163 cases).
 
 ```lisp
 (asdf:load-system "collab-protocol")
@@ -25,6 +25,29 @@ Status: **0.6.0, alpha**. The ops below on a thread-safe in-memory store, and a 
                              :needs '(:os "windows"))
   (collab-protocol:take-task store "win-1" :offers '(:os "windows")))
 ```
+
+### 0.7.0
+
+A task may ask for bids, and a rule awards it (#23). What fits a task is a rule too (#22). Additive: a task without bids, older records and older backends' callers see what they saw in 0.6.0. New dependencies: `logic-protocol`, `logic-backend-datalog`.
+
+```lisp
+(collab-protocol:call-for-bids store "Render the film." "fix-42"
+                               :needs '(:os "macos" :cores (:at-least 8)) :by '(:cost :ready) :within 600)
+(collab-protocol:place-bid store 1 "mac-1" :host "mac" :cost 3 :within 900)   ; offers: those of the host
+(collab-protocol:place-bid store 1 "win-1" :offers '(:os "windows" :cores 64) :cost 1)
+(collab-protocol:task-taker (collab-protocol:award-task store 1 "fix-42"))    ; => "mac-1"
+(collab-protocol:explain-task store 1 "win-1")
+;; => (:TASK 1 :STATE :TAKEN :TAKER "mac-1" :BID T :UNMET ((:KEY :OS :NEED "macos" :OFFERED "windows")))
+```
+
+- `(call-for-bids store what asker &key host item needs data by within)` → a task in the new state `:bidding`, with `task-call` and `task-bids`. `by`: what counts, in order, from `:fit :cost :ready` (the default). `within`: seconds to the deadline.
+- `(place-bid store id lane &key host offers fit cost within)` → the task. One bid for a lane; another replaces it and is a later bid. `fit`: 0 to 100, as the bidder says. The asker has one notice for each task, `(:event :task-bid :task id :bids n)`. `(withdraw-bid store id lane)`. Else `task-takes-no-bids`, `task-not-found`.
+- `(award-task store id lane)` → the task, `:taken` by the winner, or NIL when no bid fits. The asker may ask for it at any time, every lane from the deadline on (else `bids-open`): an asker that is gone blocks nothing. Who asks does not change who wins. **Nothing awards by itself**: the store runs nothing. The winner gets `(:event :task-awarded :task id)`.
+- The rule: the bids whose offers meet the needs; of these the best by each criterion of `by`, one after the other, a bid that does not say last; then the earlier bid; then the lane's name. The same bids give the same award in whatever order they are stored. `(choose-bid needs bids &key by)` is the rule alone, and gives the grounds for each bid that lost.
+- `release-task` by the winner takes its bid away and the task is `:bidding` again. `take-task` passes over a `:bidding` task; by `id` it signals `task-wants-bids`, a `task-already-taken`.
+- `(explain-task store id lane &key host offers)` → why a lane does not have a task, for tasks without bids too.
+- Needs: a value, met by an `equal` one as before, or limits: `(:at-least 8)`, `(:at-most 64)`, both, `(:one-of ("sbcl" "ccl"))`, `(:has ("metal"))` (items of an offered list). `(unmet-needs needs offers)` → what is missing; `fits-p` is true when nothing is. 0.02 ms a call.
+- For backends: `make-call`, `make-bid`, `task-with-bid`, `task-without-bid`, `awarded-task`, `released-task` and `task-notice` hold the rules, a task in and a new task or a refusal out; `bid-data` and `data-bid` are a bid as plain data. `explain-task` has a method for every store. The `:task` rows have `:call` and `:bids`; there is no new row kind.
 
 ### 0.6.0
 
@@ -98,7 +121,7 @@ The contract slice 1 was built against. Kept as the reference for backends.
 - One package, `collab-protocol`. Every op is an exported generic function whose first argument is a store.
 - `collab-store`: abstract base class. `memory-store`: the in-memory store of this slice, thread-safe, made with `make-memory-store`.
 - Backends (`collab-backend-sql` next) subclass `collab-store`, specialise every op, and run the conformance suite against their own store.
-- Dependencies: `concurrency-protocol` (lock and condition variable for the store and the long-poll wait). Nothing else.
+- Dependencies: `concurrency-protocol` (lock and condition variable for the store and the long-poll wait), and since 0.7.0 `logic-protocol` with `logic-backend-datalog`.
 
 ### Time
 
@@ -166,7 +189,7 @@ Board:
 Work queue (the protocol keeps it; it runs nothing):
 
 - `(post-task store what asker &key host item needs data)` → `task`, ids from 1 up, state `:open`. `what` is the instructions, a string. `host` is the asker's host, `item` the queue item the task belongs to (the asker keeps its claim; this is a sub-task).
-- `(fits-p needs offers)`: every key in the `needs` plist is in `offers` with an `equal` value. No needs fit anything. Plain equality in this slice.
+- `(fits-p needs offers)`: every key in the `needs` plist is in `offers` with an `equal` value, or meets its limits (0.7.0). No needs fit anything.
 - `(take-task store lane &key host offers id)` → the task, now `:taken` with taker and taker host, or NIL.
   - No `id`: the oldest open task whose needs fit `offers`. `offers` defaults to the registered host's offers (none for an unknown host).
   - `id`: that task, needs not checked. Unknown id: `task-not-found`. Not open: `task-already-taken` (`task-already-taken-id`, `-taker`), with restart `take-next-task` (also a function) → the oldest fitting open task for the same lane, host and offers, or NIL.
@@ -193,7 +216,7 @@ Work queue (the protocol keeps it; it runs nothing):
 - Store: plain tables (default, can change): no blackboard rehost in this slice.
 - Advisory everywhere (warn and carry on) except version reservation, which refuses (default, can change).
 - No runner in any slice: the protocol and the server never execute a task.
-- Needs matching is plain data equality here. Slice 3 moves "task fits host" (ranges, lists of Lisps, devices) to the logic family (`logic-protocol` Datalog) when the rule grows past equality; who may write which record goes to `policy-protocol` with the LAN slice.
+- Needs matching was plain data equality here; since 0.7.0 "task fits host" (ranges, lists of Lisps, devices) is a Datalog rule; who may write which record goes to `policy-protocol` with the LAN slice.
 - Not in slice 1: SQL store, server, auth, policy rules, task leases and expiry, env facts and drift, restart gaps.
 
 ## Delete brief (#12, 0.4.0)

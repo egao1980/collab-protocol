@@ -13,6 +13,17 @@
         when value
           collect key and collect value))
 
+(defun bid-data (bid)
+  "→ BID as plain data, a plist without the keys whose value is NIL: :LANE :HOST
+:OFFERS :FIT :COST :READY-AT :TIME."
+  (%set-plist :lane (bid-lane bid) :host (bid-host bid) :offers (bid-offers bid)
+              :fit (bid-fit bid) :cost (bid-cost bid) :ready-at (bid-ready-at bid)
+              :time (bid-time bid)))
+
+(defun data-bid (data)
+  "→ the BID that BID-DATA made DATA of."
+  (apply #'make-instance 'bid (copy-tree data)))
+
 (defun %row-value (kind record)
   "→ the VALUE of the row of RECORD, what a memory store keeps for KIND."
   (ecase kind
@@ -44,7 +55,11 @@
                        :state (task-state record) :taker (task-taker record)
                        :taker-host (task-taker-host record) :outcome (task-outcome record)
                        :log (task-log record) :ref (task-ref record)
-                       :posted-at (task-posted-at record)))))
+                       :posted-at (task-posted-at record)
+                       :call
+                       (task-call record)
+                       :bids
+                       (mapcar #'bid-data (task-bids record))))))
 
 (defun %row-record (kind key value)
   "→ what a memory store keeps for the row (KIND KEY VALUE)."
@@ -60,4 +75,7 @@
                  (list time seen releases)))
       (:readings (reverse (loop for (lane host time) in value
                                 collect (make-instance 'reading :lane lane :host host :time time))))
-      (:task (record 'task :id key)))))
+      (:task (let ((task (record 'task :id key)))
+               (if (task-bids task)
+                   (%copy-task task :bids (mapcar #'data-bid (task-bids task)))
+                   task))))))

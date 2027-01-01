@@ -85,6 +85,40 @@ USE-VALUE."))
   (:documentation "The task asked for by id is not open. Restart:
 TAKE-NEXT-TASK."))
 
+(define-condition task-wants-bids (task-already-taken)
+  ()
+  (:report (lambda (condition stream)
+             (format stream "Task ~S asks for bids: place one and wait for the award."
+                     (task-already-taken-id condition))))
+  (:documentation "The task asked for by id goes to a bid, not to the first
+taker. TASK-ALREADY-TAKEN-TAKER is NIL. Restart: TAKE-NEXT-TASK."))
+
+(define-condition task-takes-no-bids (collab-error)
+  ((id :initarg :id :reader task-takes-no-bids-id
+       :documentation "The task id.")
+   (state :initarg :state :reader task-takes-no-bids-state
+          :documentation "Its state."))
+  (:report (lambda (condition stream)
+             (format stream "Task ~S is ~(~A~) and takes no bids."
+                     (task-takes-no-bids-id condition)
+                     (task-takes-no-bids-state condition))))
+  (:documentation "A bid, its withdrawal or an award for a task that is not
+:BIDDING: it goes to the first taker, or it was awarded."))
+
+(define-condition bids-open (collab-error)
+  ((id :initarg :id :reader bids-open-id
+       :documentation "The task id.")
+   (asker :initarg :asker :reader bids-open-asker
+          :documentation "The lane that may ask for the award now.")
+   (until :initarg :until :initform nil :reader bids-open-until
+          :documentation "Store time from which every lane may, or NIL: never."))
+  (:report (lambda (condition stream)
+             (format stream "Task ~S still takes bids: only its asker ~S may ask for the award~@[ before ~A~]."
+                     (bids-open-id condition) (bids-open-asker condition)
+                     (bids-open-until condition))))
+  (:documentation "An award that somebody other than the asker asked for before
+the deadline of the call, or of a call without one."))
+
 (define-condition task-not-held (collab-error)
   ((id :initarg :id :reader task-not-held-id
        :documentation "The task id.")

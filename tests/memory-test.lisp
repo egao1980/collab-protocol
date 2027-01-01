@@ -71,6 +71,8 @@
     (post-task store "w" "l1")
     (post-task store "w" "l1")
     (take-task store "l2" :id 2)
+    (call-for-bids store "b" "l1")
+    (place-bid store 3 "l2" :cost 1)
     store))
 
 (defparameter *one-change*
@@ -91,7 +93,11 @@
         (cons "take-task" (lambda (s) (take-task s "l2")))
         (cons "release-task" (lambda (s) (release-task s 2 "l2")))
         (cons "report-result" (lambda (s) (report-result s 2 "l2" :pass)))
-        (cons "delete-task" (lambda (s) (delete-task s 1)))))
+        (cons "delete-task" (lambda (s) (delete-task s 1)))
+        (cons "call-for-bids" (lambda (s) (call-for-bids s "b" "l1")))
+        (cons "place-bid" (lambda (s) (place-bid s 3 "l1")))
+        (cons "withdraw-bid" (lambda (s) (withdraw-bid s 3 "l2")))
+        (cons "award-task" (lambda (s) (award-task s 3 "l1")))))
 
 (deftest-parametrize an-op-is-one-commit
     ((case) :rows (mapcar #'list *one-change*))
@@ -121,7 +127,10 @@
                              (handler-case (reserve-version s "r1" "0.2.0" "l9")
                                (version-held () nil))))
            (list "not held" (lambda (s)
-                              (handler-case (release-task s 1 "l9") (task-not-held () nil))))))
+                              (handler-case (release-task s 1 "l9") (task-not-held () nil))))
+           (list "no bid" (lambda (s) (withdraw-bid s 3 "l9") (explain-task s 3 "l2")))
+           (list "bids open" (lambda (s)
+                               (handler-case (award-task s 3 "l2") (bids-open () nil))))))
   (let* ((store (kept-store))
          (commits (commits store)))
     (funcall function store)
@@ -150,3 +159,17 @@
         (ok (signals (load-records store (append rows '((:cat 1 2)))) 'unknown-record))
         (ok (null (store-records store)))
         (ok (load-records store rows))))))
+
+(deftest records-of-0.6.0-load
+  ;; rows as 0.6.0 wrote them, before a task could ask for bids
+  (let ((store (load-records (make-memory-store :clock (constantly 1000))
+                             '((:counter :task 2)
+                               (:task 1 (:what "w" :asker "l1" :needs (:tags ("a")) :state :open
+                                         :posted-at 10))
+                               (:task 2 (:what "w" :asker "l1" :state :taken :taker "l2"
+                                         :posted-at 11))))))
+    (ok (null (task-call (find-task store 1))))
+    (ok (null (take-task store "l3" :offers '(:tags ("a" "b")))))
+    (ok (eql 1 (task-id (take-task store "l3" :offers '(:tags ("a"))))))
+    (ok (eq :open (task-state (release-task store 2 "l2"))))
+    (ok (eql 3 (task-id (call-for-bids store "b" "l1"))))))

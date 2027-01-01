@@ -166,9 +166,10 @@ ids from 1 up."))
 
 (defgeneric take-task (store lane &key host offers id)
   (:documentation "Take a task for LANE on HOST. No ID: the oldest open task
-whose needs fit OFFERS (default: the registered host's offers), or NIL.
-ID: that task; unknown: TASK-NOT-FOUND; not open: TASK-ALREADY-TAKEN with
-restart TAKE-NEXT-TASK. → the TASK, now :TAKEN."))
+whose needs OFFERS meet (UNMET-NEEDS; default: the registered host's offers), or
+NIL. ID: that task; unknown: TASK-NOT-FOUND; not open: TASK-ALREADY-TAKEN with
+restart TAKE-NEXT-TASK. A task that asks for bids is not open: TASK-WANTS-BIDS,
+a TASK-ALREADY-TAKEN. → the TASK, now :TAKEN."))
 
 (defgeneric report-result (store id lane outcome &key log ref)
   (:documentation "Close task ID held by LANE with OUTCOME (:PASS or :FAIL,
@@ -176,8 +177,8 @@ else TYPE-ERROR), LOG and REF. Posts a :NOTICE to (:LANE asker). Not held
 by LANE: TASK-NOT-HELD. → the TASK, now :DONE."))
 
 (defgeneric release-task (store id lane)
-  (:documentation "Put task ID held by LANE back to :OPEN. Not held by LANE:
-TASK-NOT-HELD. → the TASK."))
+  (:documentation "Put task ID held by LANE back to :OPEN; one that was awarded
+to :BIDDING, without LANE's bid. Not held by LANE: TASK-NOT-HELD. → the TASK."))
 
 (defgeneric find-task (store id)
   (:documentation "→ the TASK with ID, or NIL."))
@@ -189,6 +190,41 @@ TASK-NOT-HELD. → the TASK."))
   (:documentation "Drop task ID, in any state (open, taken, done). → T if it
 existed and is gone now, else NIL. Ids are never reused. ID: a positive
 integer, else TYPE-ERROR."))
+
+;;; Tasks that ask for bids. Nothing here waits for a deadline: somebody asks
+;;; for the award.
+
+(defgeneric call-for-bids (store what asker &key host item needs data by within)
+  (:documentation "As POST-TASK, for a task that goes to the best bid and not to
+the first taker. BY: what counts, in order, one or more of :FIT :COST :READY
+(default: all, in this order). WITHIN: seconds to the deadline, from which every
+lane may ask for the award. → the TASK, :BIDDING."))
+
+(defgeneric place-bid (store id lane &key host offers fit cost within)
+  (:documentation "Bid for task ID as LANE on HOST, in place of its earlier bid.
+OFFERS: what must meet the needs (default: the registered host's). FIT: how well
+the task suits LANE, an integer from 0 to 100. COST: a real from 0, in the unit
+the asker means. WITHIN: seconds to the result. The asker gets a notice, which
+the next bid replaces. Unknown: TASK-NOT-FOUND; not :BIDDING:
+TASK-TAKES-NO-BIDS. A bid is taken after the deadline too. → the TASK."))
+
+(defgeneric withdraw-bid (store id lane)
+  (:documentation "Take back LANE's bid for task ID. Conditions as for
+PLACE-BID. → T if it had one, else NIL."))
+
+(defgeneric award-task (store id lane)
+  (:documentation "Give task ID to the lane whose bid CHOOSE-BID names, which
+gets a notice. LANE asks for it, which has no influence on who wins: the asker at
+any time, every other lane from the deadline on, else BIDS-OPEN. Other conditions
+as for PLACE-BID. → the TASK, now :TAKEN, or NIL when no bid fits."))
+
+(defgeneric explain-task (store id lane &key host offers)
+  (:documentation "Why LANE does not have task ID. → a plist without the keys
+whose value is NIL: :TASK id, :STATE, :TAKER, :BID T when LANE has one, :UNMET
+the needs (as UNMET-NEEDS gives them) that its bid does not meet, or without one
+OFFERS or the offers of HOST, :LOST-TO the lane of the best bid now and :ON the
+criterion it is better on. Unknown: TASK-NOT-FOUND. It changes nothing and every
+store has it."))
 
 ;;; Records as plain data
 

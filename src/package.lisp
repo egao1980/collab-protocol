@@ -1,5 +1,6 @@
 (defpackage #:collab-protocol
   (:use #:cl)
+  (:local-nicknames (#:logic #:logic-protocol))
   (:documentation "Records for agents that share machines and repositories:
 hosts, lane announcements, version reservations, a message board and a
 work queue. Ops are generic functions on a store. Nothing here runs a task.")
@@ -157,4 +158,40 @@ work queue. Ops are generic functions on a store. Nothing here runs a task.")
    #:store-not-empty
    #:store-not-empty-store
    #:unknown-record
-   #:unknown-record-record))
+   #:unknown-record-record
+   ;; 0.7.0: tasks that ask for bids
+   #:unmet-needs
+   #:bid
+   #:bid-lane
+   #:bid-host
+   #:bid-offers
+   #:bid-fit
+   #:bid-cost
+   #:bid-ready-at
+   #:bid-time
+   #:bid-data
+   #:data-bid
+   #:task-call
+   #:task-bids
+   #:call-for-bids
+   #:place-bid
+   #:withdraw-bid
+   #:award-task
+   #:explain-task
+   #:choose-bid
+   #:task-wants-bids
+   #:task-takes-no-bids
+   #:task-takes-no-bids-id
+   #:task-takes-no-bids-state
+   #:bids-open
+   #:bids-open-id
+   #:bids-open-asker
+   #:bids-open-until
+   ;; for backends
+   #:make-call
+   #:task-with-bid
+   #:task-without-bid
+   #:awarded-task
+   #:released-task
+   #:task-notice
+   #:make-bid))
