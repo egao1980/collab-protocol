@@ -7,6 +7,19 @@
   ()
   (:documentation "Root of the errors a collab store signals."))
 
+(define-condition store-not-empty (collab-error)
+  ((store :initarg :store :reader store-not-empty-store :documentation "The store."))
+  (:report (lambda (c s)
+             (format s "~A holds records already; LOAD-RECORDS fills an empty store."
+                     (store-not-empty-store c))))
+  (:documentation "LOAD-RECORDS on a store that holds records."))
+
+(define-condition unknown-record (collab-error)
+  ((record :initarg :record :reader unknown-record-record :documentation "The row."))
+  (:report (lambda (c s)
+             (format s "Not a record of a collab store: ~S" (unknown-record-record c))))
+  (:documentation "LOAD-RECORDS got a row of a kind it does not know."))
+
 (define-condition lane-not-found (collab-error)
   ((lane :initarg :lane :reader lane-not-found-lane
          :documentation "The lane name asked for."))

@@ -4,28 +4,40 @@
 ;;; its arguments, reads the clock, does its table work in one lock hold
 ;;; (the locked part returns a result or a condition object, never
 ;;; signals), then signals outside the lock.
+;;;
+;;; An op that changes records does it in %UPDATING, through %PUT alone. So the
+;;; store knows what one op changed: it gives that to COMMIT-RECORDS, and undoes
+;;; it when that fails. An expired record is no news: a reading op leaves it, and
+;;; %SWEEP drops it with the next announcement or reservation.
 
 (defclass memory-store (collab-store)
   ((lock :initform (concurrency-protocol:make-lock :name "collab store")
          :reader %lock)
    (wakeup :initform (concurrency-protocol:make-condition-variable :name "collab board")
            :reader %wakeup)
+   ;; the keys of a table are the keys of its rows (rows.lisp)
    (hosts :initform (make-hash-table :test #'equal) :reader %hosts)
    (lanes :initform (make-hash-table :test #'equal) :reader %lanes)
    (reservations :initform (make-hash-table :test #'equal) :reader %reservations)
-   (published :initform (make-hash-table :test #'equal) :reader %published)
-   (messages :initform (make-array 16 :adjustable t :fill-pointer 0) :reader %messages)
+   (published :initform (make-hash-table :test #'equal) :reader %published
+              :documentation "(REPO VERSION) → the cursor of its notice.")
+   (messages :initform (make-array 16 :adjustable t :fill-pointer 0) :reader %messages
+             :documentation "The message with cursor N is in cell N-1, NIL when it was deleted.")
    (readers :initform (make-hash-table :test #'equal) :reader %readers
-            :documentation "(LANE . HOST) → (TIME SEEN RELEASES): the last reading, the cursor
+            :documentation "(LANE HOST) → (TIME SEEN RELEASES): the last reading, the cursor
 up to which nothing is unread, and the cursor of the last release counted.")
    (readings :initform (make-hash-table) :reader %readings
              :documentation "Cursor → its READINGs, newest first.")
    (tasks :initform (make-hash-table) :reader %tasks)
-   (task-counter :initform 0 :accessor %task-counter)
+   (counters :initform (make-hash-table) :reader %counters
+             :documentation ":MESSAGE and :TASK → the last number handed out.")
    (open-ids :initform '() :accessor %open-ids
-             :documentation "Ids of the open tasks, ascending."))
+             :documentation "Ids of the open tasks, ascending.")
+   (undo :initform '() :accessor %undo
+         :documentation "What the op under way replaced, newest first: (KIND KEY OLD)."))
   (:documentation "Thread-safe in-memory COLLAB-STORE. Make it with
-MAKE-MEMORY-STORE."))
+MAKE-MEMORY-STORE. A store that keeps its records in another place subclasses
+it, specialises COMMIT-RECORDS and starts with LOAD-RECORDS."))
 
 (defun make-memory-store (&key clock lease)
   "→ a fresh, empty MEMORY-STORE. CLOCK: a function of no arguments →
@@ -40,6 +52,119 @@ seconds (default 300)."
 (defmacro %locked ((store) &body body)
   `(concurrency-protocol:with-lock ((%lock ,store))
      ,@body))
+
+;;; Changes
+
+(defun %table (store kind)
+  (ecase kind
+    (:counter (%counters store))
+    (:host (%hosts store))
+    (:lane (%lanes store))
+    (:reservation (%reservations store))
+    (:published (%published store))
+    (:reader (%readers store))
+    (:readings (%readings store))
+    (:task (%tasks store))))
+
+(defun %get (store kind key)
+  "Under the lock: → what STORE keeps of KIND for KEY, or NIL."
+  (if (eq kind :message)
+      (%message-at store key)
+      (values (gethash key (%table store kind)))))
+
+(defun %set (store kind key record)
+  "Under the lock: keep RECORD of KIND for KEY, nothing when it is NIL."
+  (cond ((eq kind :message)
+         (let ((messages (%messages store)))
+           (loop while (< (fill-pointer messages) key)
+                 do (vector-push-extend nil messages))
+           (setf (aref messages (1- key)) record)))
+        (record (setf (gethash key (%table store kind)) record))
+        (t (remhash key (%table store kind))))
+  (when (eq kind :task)
+    (let ((others (remove key (%open-ids store))))
+      (setf (%open-ids store)
+            (if (and record (eq :open (task-state record)))
+                (merge 'list (list key) others #'<)
+                others))))
+  record)
+
+(defun %put (store kind key record)
+  "In %UPDATING: %SET, and remember what was there. → RECORD."
+  (push (list kind key (%get store kind key)) (%undo store))
+  (%set store kind key record))
+
+(defun %count (store counter)
+  "Under the lock: → the last number COUNTER handed out, 0 for none."
+  (or (%get store :counter counter) 0))
+
+(defun %next (store counter)
+  "In %UPDATING: → the next number of COUNTER."
+  (%put store :counter counter (1+ (%count store counter))))
+
+(defun %changes (store)
+  "In %UPDATING: → the rows that differ from before the op, each once."
+  (let ((seen (make-hash-table :test #'equal)))
+    (loop for (kind key old) in (reverse (%undo store))
+          for name = (list kind key)
+          for new = (%get store kind key)
+          unless (or (gethash name seen) (eql old new))
+            collect (list kind key (and new (%row-value kind new)))
+          do (setf (gethash name seen) t))))
+
+(defun %call-updating (store commit function)
+  (let ((done nil))
+    (%locked (store)
+      (unwind-protect
+           (multiple-value-prog1 (funcall function)
+             (let ((changes (and commit (%changes store))))
+               (when changes
+                 (commit-records store changes)))
+             (setf done t))
+        (unless done
+          (loop for (kind key old) in (%undo store)
+                do (%set store kind key old)))
+        (setf (%undo store) '())))))
+
+(defmacro %updating ((store) &body body)
+  "BODY in one lock hold, as one change of the records: all of it is kept and
+committed, or nothing of it on a non-local exit."
+  `(%call-updating ,store t (lambda () ,@body)))
+
+(defmethod commit-records ((store memory-store) changes)
+  (declare (ignore changes))
+  nil)
+
+(defmethod store-records ((store memory-store))
+  (%locked (store)
+    (loop for kind in *row-kinds*
+          nconc (if (eq kind :message)
+                    (loop for message across (%messages store)
+                          when message
+                            collect (list kind (message-cursor message) (%row-value kind message)))
+                    (loop for key being the hash-keys of (%table store kind)
+                            using (hash-value record)
+                          collect (list kind (copy-tree key) (%row-value kind record)))))))
+
+(defmethod load-records ((store memory-store) records)
+  (let ((refusal
+          (%call-updating
+           store nil
+           (lambda ()
+             (if (or (some #'identity (%messages store))
+                     (some (lambda (kind)
+                             (and (not (eq kind :message))
+                                  (plusp (hash-table-count (%table store kind)))))
+                           *row-kinds*))
+                 (make-condition 'store-not-empty :store store)
+                 (loop for row in records
+                       for (kind key value) = row
+                       do (unless (member kind *row-kinds*)
+                            (error 'unknown-record :record row))
+                          (%put store kind (copy-tree key) (%row-record kind key value))))))))
+    (when refusal
+      (error refusal))
+    store))
 
 (deftype %name () 'string)
 (deftype %optional-name () '(or null string))
@@ -62,9 +187,8 @@ seconds (default 300)."
   (let ((host (make-instance 'host :id id :os os :arch arch
                                    :offers (copy-tree offers)
                                    :last-seen (store-now store))))
-    (%locked (store)
-      (setf (gethash id (%hosts store)) host))
-    host))
+    (%updating (store)
+               (%put store :host id host))))
 
 (defmethod find-host ((store memory-store) id)
   (check-type id %name)
@@ -79,29 +203,30 @@ seconds (default 300)."
 ;;; Presence
 
 (defun %live-lane (store lane item now)
-  "Under the lock: → LANE's live announcement for ITEM, dropping an expired one."
-  (let* ((key (cons lane item))
-         (record (gethash key (%lanes store))))
-    (cond ((null record) nil)
-          ((%live-p (announcement-expires-at record) now) record)
-          (t (remhash key (%lanes store)) nil))))
+  "Under the lock: → LANE's live announcement for ITEM, or NIL."
+  (let ((record (%get store :lane (list lane item))))
+    (and record (%live-p (announcement-expires-at record) now) record)))
 
 (defun %live-lanes (store now)
-  "Under the lock: → every live announcement, dropping expired ones."
-  (let ((live '())
-        (dead '()))
-    (maphash (lambda (key record)
-               (if (%live-p (announcement-expires-at record) now)
-                   (push record live)
-                   (push key dead)))
-             (%lanes store))
-    (dolist (key dead)
-      (remhash key (%lanes store)))
-    live))
+  "Under the lock: → every live announcement."
+  (loop for record being the hash-values of (%lanes store)
+        when (%live-p (announcement-expires-at record) now)
+          collect record))
 
 (defun %live-lane-records (store lane now)
   "Under the lock: → LANE's live announcements, every item."
   (remove lane (%live-lanes store now) :key #'announcement-lane :test-not #'equal))
+
+(defun %sweep (store now)
+  "In %UPDATING: drop the announcements and reservations that expired."
+  (flet ((sweep (kind expires-at)
+           (dolist (key (loop for key being the hash-keys of (%table store kind)
+                                using (hash-value record)
+                              unless (%live-p (funcall expires-at record) now)
+                                collect key))
+             (%put store kind key nil))))
+    (sweep :lane #'announcement-expires-at)
+    (sweep :reservation #'reservation-expires-at)))
 
 (defmethod announce ((store memory-store) lane host
                      &key repo path item branch pids (state :working) ttl)
@@ -121,15 +246,16 @@ seconds (default 300)."
                                 :item item :branch branch :pids (copy-list pids)
                                 :state state :expires-at (+ now ttl) :ttl ttl))
          (holders
-           (%locked (store)
-             (setf (gethash (cons lane item) (%lanes store)) record)
-             (when path
-               (loop for other in (%live-lanes store now)
-                     when (and (not (equal (announcement-lane other) lane))
-                               (equal (announcement-host other) host)
-                               (announcement-path other)
-                               (same-path-p path (announcement-path other)))
-                       collect (announcement-lane other))))))
+           (%updating (store)
+                      (%sweep store now)
+                      (%put store :lane (list lane item) record)
+                      (when path
+                        (loop for other in (%live-lanes store now)
+                              when (and (not (equal (announcement-lane other) lane))
+                                        (equal (announcement-host other) host)
+                                        (announcement-path other)
+                                        (same-path-p path (announcement-path other)))
+                                collect (announcement-lane other))))))
     (when holders
       (warn 'checkout-shared :announcement record
                              :holders (sort (remove-duplicates holders :test #'equal) #'string<)))
@@ -143,16 +269,16 @@ seconds (default 300)."
   (when pids-p (check-type pids %plain-list))
   (let* ((now (store-now store))
          (records
-           (%locked (store)
-             (loop for old in (if item-p
-                                  (let ((one (%live-lane store lane item now)))
-                                    (and one (list one)))
-                                  (%live-lane-records store lane now))
-                   collect (setf (gethash (cons lane (announcement-item old)) (%lanes store))
-                                 (apply #'%copy-announcement old
-                                        :expires-at (+ now (%announcement-ttl old))
-                                        (append (when state-p (list :state state))
-                                                (when pids-p (list :pids (copy-list pids))))))))))
+           (%updating (store)
+                      (loop for old in (if item-p
+                                           (let ((one (%live-lane store lane item now)))
+                                             (and one (list one)))
+                                           (%live-lane-records store lane now))
+                            collect (%put store :lane (list lane (announcement-item old))
+                                          (apply #'%copy-announcement old
+                                                 :expires-at (+ now (%announcement-ttl old))
+                                                 (append (when state-p (list :state state))
+                                                         (when pids-p (list :pids (copy-list pids))))))))))
     (or (%by-lane records)
         (error 'lane-not-found :lane lane))))
 
@@ -160,25 +286,23 @@ seconds (default 300)."
   (check-type lane %name)
   (check-type item %optional-name)
   (let ((now (store-now store)))
-    (%locked (store)
-      (let ((live (if item-p
-                      (let ((one (%live-lane store lane item now)))
-                        (and one (list one)))
-                      (%live-lane-records store lane now)))
-            (reservations (%reservations store)))
-        (if item-p
-            (remhash (cons lane item) (%lanes store))
-            (loop for key in (loop for key being the hash-keys of (%lanes store)
-                                   when (equal (car key) lane) collect key)
-                  do (remhash key (%lanes store))))
-        ;; the reservations go with the lane's last record
-        (unless (%live-lane-records store lane now)
-          (loop for key in (loop for key being the hash-keys of reservations
-                                   using (hash-value r)
-                                 when (equal (reservation-lane r) lane)
-                                   collect key)
-                do (remhash key reservations)))
-        (and live t)))))
+    (%updating (store)
+               (let ((live (if item-p
+                               (%live-lane store lane item now)
+                               (%live-lane-records store lane now))))
+                 (dolist (key (if item-p
+                                  (list (list lane item))
+                                  (loop for key being the hash-keys of (%lanes store)
+                                        when (equal (first key) lane) collect key)))
+                   (%put store :lane key nil))
+                 ;; the reservations go with the lane's last record
+                 (unless (%live-lane-records store lane now)
+                   (dolist (key (loop for key being the hash-keys of (%reservations store)
+                                        using (hash-value r)
+                                      when (equal (reservation-lane r) lane)
+                                        collect key))
+                     (%put store :reservation key nil)))
+                 (and live t)))))
 
 (defmethod find-announcement ((store memory-store) lane &key item)
   (check-type lane %name)
@@ -219,20 +343,17 @@ seconds (default 300)."
 
 (defun %blocker (store repo version lane now)
   "Under the lock: → :PUBLISHED, the name of another live holder, or NIL
-when LANE may reserve VERSION of REPO. Drops an expired reservation."
-  (let ((key (cons repo version)))
-    (if (gethash key (%published store))
-        :published
-        (let ((r (gethash key (%reservations store))))
-          (cond ((null r) nil)
-                ((not (%live-p (reservation-expires-at r) now))
-                 (remhash key (%reservations store))
-                 nil)
-                ((equal (reservation-lane r) lane) nil)
-                (t (reservation-lane r)))))))
+when LANE may reserve VERSION of REPO."
+  (let* ((key (list repo version))
+         (r (%get store :reservation key)))
+    (cond ((%get store :published key) :published)
+          ((null r) nil)
+          ((not (%live-p (reservation-expires-at r) now)) nil)
+          ((equal (reservation-lane r) lane) nil)
+          (t (reservation-lane r)))))
 
 (defun %reserve-locked (store repo version lane ttl now scan)
-  "Under the lock: reserve VERSION, or with SCAN the first free version
+  "In %UPDATING: reserve VERSION, or with SCAN the first free version
 after it. → the reservation, or NIL and the refusal condition."
   (let ((v version))
     (when scan
@@ -245,7 +366,8 @@ after it. → the reservation, or NIL and the refusal condition."
              (values nil (make-condition 'version-held :repo repo :version v
                                                        :holder blocker)))
             (t
-             (setf (gethash (cons repo v) (%reservations store))
+             (%sweep store now)
+             (%put store :reservation (list repo v)
                    (make-instance 'reservation :repo repo :version v :lane lane
                                                :expires-at (+ now ttl))))))))
 
@@ -262,15 +384,15 @@ after it. → the reservation, or NIL and the refusal condition."
   (let ((now (store-now store))
         (lease (or ttl (store-lease store))))
     (multiple-value-bind (reservation refusal)
-        (%locked (store)
-          (%reserve-locked store repo version lane lease now nil))
+        (%updating (store)
+                   (%reserve-locked store repo version lane lease now nil))
       (or reservation
           (restart-case (error refusal)
             (take-next-version ()
               :report "Reserve the first free version after the refused one."
               (let ((now (store-now store)))
-                (values (%locked (store)
-                          (%reserve-locked store repo version lane lease now t)))))
+                (values (%updating (store)
+                                   (%reserve-locked store repo version lane lease now t)))))
             (use-value (other)
               :report "Reserve another version instead."
               :interactive %read-version
@@ -281,17 +403,13 @@ after it. → the reservation, or NIL and the refusal condition."
   (check-type version version-string)
   (check-type lane %name)
   (let ((now (store-now store))
-        (key (cons repo version)))
-    (%locked (store)
-      (let ((r (gethash key (%reservations store))))
-        (cond ((null r) nil)
-              ((not (%live-p (reservation-expires-at r) now))
-               (remhash key (%reservations store))
-               nil)
-              ((equal (reservation-lane r) lane)
-               (remhash key (%reservations store))
-               t)
-              (t nil))))))
+        (key (list repo version)))
+    (%updating (store)
+               (let ((r (%get store :reservation key)))
+                 (when (and r (%live-p (reservation-expires-at r) now)
+                            (equal (reservation-lane r) lane))
+                   (%put store :reservation key nil)
+                   t)))))
 
 (defun %reservation< (a b)
   (let ((ra (reservation-repo a))
@@ -304,36 +422,28 @@ after it. → the reservation, or NIL and the refusal condition."
   (check-type repo %optional-name)
   (let ((now (store-now store)))
     (sort (%locked (store)
-            (let ((live '())
-                  (dead '()))
-              (maphash (lambda (key r)
-                         (cond ((not (%live-p (reservation-expires-at r) now))
-                                (push key dead))
-                               ((or (null repo) (equal repo (reservation-repo r)))
-                                (push r live))))
-                       (%reservations store))
-              (dolist (key dead)
-                (remhash key (%reservations store)))
-              live))
+            (loop for r being the hash-values of (%reservations store)
+                  when (and (%live-p (reservation-expires-at r) now)
+                            (or (null repo) (equal repo (reservation-repo r))))
+                    collect r))
           #'%reservation<)))
 
 (defmethod delete-reservation ((store memory-store) repo version)
   (check-type repo %name)
   (check-type version version-string)
   (let ((now (store-now store))
-        (key (cons repo version)))
-    (%locked (store)
-      (let ((r (gethash key (%reservations store))))
-        (when r
-          (remhash key (%reservations store))
-          (and (%live-p (reservation-expires-at r) now) t))))))
+        (key (list repo version)))
+    (%updating (store)
+               (let ((r (%get store :reservation key)))
+                 (when r
+                   (%put store :reservation key nil)
+                   (and (%live-p (reservation-expires-at r) now) t))))))
 
 ;;; Board
 
 (defun %post-locked (store now topic kind text author host data &key reply-to key ttl)
-  "Under the lock: append a message, wake every waiter. → the message."
-  (let* ((messages (%messages store))
-         (cursor (1+ (fill-pointer messages)))
+  "In %UPDATING: append a message, wake every waiter. → the message."
+  (let* ((cursor (%next store :message))
          (message (make-instance 'message
                                  :cursor cursor
                                  :time now :topic (copy-tree topic) :kind kind
@@ -341,16 +451,17 @@ after it. → the reservation, or NIL and the refusal condition."
                                  :data (copy-tree data) :reply-to reply-to :key key
                                  :expires-at (and ttl (+ now ttl)))))
     (when key
-      (loop for index from 0 below (fill-pointer messages)
-            for old = (aref messages index)
-            when (and old (equal key (message-key old)) (null (message-replaced-by old))
-                      (equal topic (message-topic old)))
-              do (setf (aref messages index) (%copy-message old :replaced-by cursor))))
+      (dolist (old (%messages-where store 0
+                                    (lambda (m)
+                                      (and (equal key (message-key m))
+                                           (null (message-replaced-by m))
+                                           (equal topic (message-topic m))))))
+        (%put store :message (message-cursor old) (%copy-message old :replaced-by cursor))))
     (when (eq kind :answer)
       (let ((question (%message-at store reply-to)))
         (when (and (eq :question (message-kind question)) (null (message-answered-by question)))
-          (setf (aref messages (1- reply-to)) (%copy-message question :answered-by cursor)))))
-    (vector-push-extend message messages)
+          (%put store :message reply-to (%copy-message question :answered-by cursor)))))
+    (%put store :message cursor message)
     (concurrency-protocol:condition-broadcast (%wakeup store))
     message))
 
@@ -368,34 +479,35 @@ posted). A deleted message leaves NIL in its cell: the cursor is the index
   (check-type lane %optional-name)
   (check-type host %optional-name)
   (let ((now (store-now store))
-        (key (cons repo version)))
-    (%locked (store)
-      (remhash key (%reservations store))
-      (let ((first (gethash key (%published store))))
-        (if first
-            (and (eq first (%message-at store (message-cursor first))) first)
-            (setf (gethash key (%published store))
-                  (%post-locked store now (list :repo repo) :notice
-                                (format nil "~A ~A is published." repo version)
-                                lane host
-                                (list :event :published :repo repo :version version))))))))
+        (key (list repo version)))
+    (%updating (store)
+               (%put store :reservation key nil)
+               (let ((first (%get store :published key)))
+                 (if first
+                     (%message-at store first)
+                     (let ((message (%post-locked store now (list :repo repo) :notice
+                                                  (format nil "~A ~A is published." repo version)
+                                                  lane host
+                                                  (list :event :published :repo repo :version version))))
+                       (%put store :published key (message-cursor message))
+                       message))))))
 
 (defmethod version-published-p ((store memory-store) repo version)
   (check-type repo %name)
   (check-type version version-string)
   (%locked (store)
-    (and (gethash (cons repo version) (%published store)) t)))
+    (and (%get store :published (list repo version)) t)))
 
 (defmethod mark-repo-created ((store memory-store) repo &key lane host)
   (check-type repo %name)
   (check-type lane %optional-name)
   (check-type host %optional-name)
   (let ((now (store-now store)))
-    (%locked (store)
-      (%post-locked store now :everyone :notice
-                    (format nil "New repository ~A." repo)
-                    lane host
-                    (list :event :repo-created :repo repo)))))
+    (%updating (store)
+               (%post-locked store now :everyone :notice
+                             (format nil "New repository ~A." repo)
+                             lane host
+                             (list :event :repo-created :repo repo)))))
 
 (defmethod post-message ((store memory-store) topic kind text
                          &key author host data reply-to key ttl)
@@ -411,10 +523,10 @@ posted). A deleted message leaves NIL in its cell: the cursor is the index
       (check-type reply-to (integer 1))
       (check-type reply-to (or null (integer 1))))
   (let ((now (store-now store)))
-    (or (%locked (store)
-          (when (or (null reply-to) (%message-at store reply-to))
-            (%post-locked store now topic kind text author host data
-                          :reply-to reply-to :key key :ttl ttl)))
+    (or (%updating (store)
+                   (when (or (null reply-to) (%message-at store reply-to))
+                     (%post-locked store now topic kind text author host data
+                                   :reply-to reply-to :key key :ttl ttl)))
         (error 'message-not-found :cursor reply-to))))
 
 (defun %read-locked (store after topics limit)
@@ -466,24 +578,24 @@ the last one, or AFTER. Deleted cells are skipped and not counted."
 
 (defmethod board-cursor ((store memory-store))
   (%locked (store)
-    (fill-pointer (%messages store))))
+    (%count store :message)))
 
 (defmethod delete-message ((store memory-store) cursor)
   (check-type cursor (integer 1))
-  (%locked (store)
-    (when (%message-at store cursor)
-      (let ((messages (%messages store)))
-        (setf (aref messages (1- cursor)) nil)
-        (remhash cursor (%readings store))
-        ;; what it answered is open again, what it replaced is news again
-        (dotimes (index (fill-pointer messages))
-          (let ((old (aref messages index)))
-            (when old
-              (when (eql cursor (message-answered-by old))
-                (setf (aref messages index) (%copy-message old :answered-by nil)))
-              (when (eql cursor (message-replaced-by old))
-                (setf (aref messages index) (%copy-message old :replaced-by nil)))))))
-      t)))
+  (%updating (store)
+             (when (%message-at store cursor)
+               (%put store :message cursor nil)
+               (%put store :readings cursor nil)
+               ;; what it answered is open again, what it replaced is news again
+               (dolist (old (%messages-where store 0
+                                             (lambda (m)
+                                               (or (eql cursor (message-answered-by m))
+                                                   (eql cursor (message-replaced-by m))))))
+                 (%put store :message (message-cursor old)
+                       (apply #'%copy-message old
+                              (append (when (eql cursor (message-answered-by old)) '(:answered-by nil))
+                                      (when (eql cursor (message-replaced-by old)) '(:replaced-by nil))))))
+               t)))
 
 (defmethod find-message ((store memory-store) cursor)
   (check-type cursor (integer 1))
@@ -503,7 +615,7 @@ the last one, or AFTER. Deleted cells are skipped and not counted."
 (defun %reader (store lane host now)
   "Under the lock: → the cursors SEEN and RELEASES of LANE on HOST."
   (destructuring-bind (&optional time seen releases)
-      (gethash (cons lane host) (%readers store))
+      (%get store :reader (list lane host))
     (if time
         (values seen releases)
         (let* ((start (- now +first-reading+))
@@ -511,7 +623,7 @@ the last one, or AFTER. Deleted cells are skipped and not counted."
                                (%messages store)))
                (cursor (if first
                            (1- (message-cursor first))
-                           (fill-pointer (%messages store)))))
+                           (%count store :message))))
           (values cursor cursor)))))
 
 (defun %read-by-p (store cursor lane host)
@@ -532,27 +644,29 @@ the last one, or AFTER. Deleted cells are skipped and not counted."
   (check-type repos %name-list)
   (check-type limit (integer 1))
   (let ((now (store-now store)))
-    (%locked (store)
-      (multiple-value-bind (seen counted) (%reader store lane host now)
-        (let* ((repos (append repos (remove nil (mapcar #'announcement-repo
-                                                        (%live-lane-records store lane now)))))
-               (inbox (arrange-inbox
-                       (%unread store seen (inbox-topics lane host repos) lane host)
-                       (%messages-where store 0
-                                        (lambda (m)
-                                          (and (eq :question (message-kind m))
-                                               (equal (list :lane lane) (message-topic m))
-                                               (%read-by-p store (message-cursor m) lane host))))
-                       (%messages-where store counted #'release-message-p)
-                       :lane lane :host host :repos repos :now now :limit limit))
-               (newest (fill-pointer (%messages store))))
-          (unless peek
-            (dolist (message (inbox-messages inbox))
-              (push (make-instance 'reading :lane lane :host host :time now)
-                    (gethash (message-cursor message) (%readings store))))
-            (setf (gethash (cons lane host) (%readers store))
-                  (list now (if (zerop (inbox-more inbox)) newest seen) newest)))
-          inbox)))))
+    (%updating (store)
+               (multiple-value-bind (seen counted) (%reader store lane host now)
+                 (let* ((repos (append repos (remove nil (mapcar #'announcement-repo
+                                                                 (%live-lane-records store lane now)))))
+                        (inbox (arrange-inbox
+                                (%unread store seen (inbox-topics lane host repos) lane host)
+                                (%messages-where store 0
+                                                 (lambda (m)
+                                                   (and (eq :question (message-kind m))
+                                                        (equal (list :lane lane) (message-topic m))
+                                                        (%read-by-p store (message-cursor m) lane host))))
+                                (%messages-where store counted #'release-message-p)
+                                :lane lane :host host :repos repos :now now :limit limit))
+                        (newest (%count store :message)))
+                   (unless peek
+                     (dolist (message (inbox-messages inbox))
+                       (let ((cursor (message-cursor message)))
+                         (%put store :readings cursor
+                               (cons (make-instance 'reading :lane lane :host host :time now)
+                                     (%get store :readings cursor)))))
+                     (%put store :reader (list lane host)
+                           (list now (if (zerop (inbox-more inbox)) newest seen) newest)))
+                   inbox)))))
 
 (defmethod message-readings ((store memory-store) cursor)
   (check-type cursor (integer 1))
@@ -571,10 +685,10 @@ the last one, or AFTER. Deleted cells are skipped and not counted."
       (dolist (record (%live-lanes store now))
         (when (equal host (announcement-host record))
           (pushnew (announcement-lane record) lanes :test #'equal)))
-      (maphash (lambda (reader state)
-                 (when (and (equal host (cdr reader)) (> (first state) (- now +first-reading+)))
-                   (pushnew (car reader) lanes :test #'equal)))
-               (%readers store))
+      (loop for (lane on) being the hash-keys of (%readers store)
+                    using (hash-value state)
+                  when (and (equal host on) (> (first state) (- now +first-reading+)))
+                    do (pushnew lane lanes :test #'equal))
       (loop for lane in (sort lanes #'string<)
             for unread = (%unread store (%reader store lane host now) (list (list :lane lane))
                                   lane host)
@@ -586,10 +700,6 @@ the last one, or AFTER. Deleted cells are skipped and not counted."
 
 ;;; Work queue
 
-(defun %reopen-locked (store id)
-  "Under the lock: put ID among the open task ids, in order."
-  (setf (%open-ids store) (merge 'list (list id) (%open-ids store) #'<)))
-
 (defmethod post-task ((store memory-store) what asker &key host item needs data)
   (check-type what string)
   (check-type asker %name)
@@ -598,19 +708,17 @@ the last one, or AFTER. Deleted cells are skipped and not counted."
   (check-type needs %plain-list)
   (check-type data %plain-data)
   (let ((now (store-now store)))
-    (%locked (store)
-      (let ((id (incf (%task-counter store))))
-        (%reopen-locked store id)
-        (setf (gethash id (%tasks store))
-              (make-instance 'task :id id :what what :asker asker :asker-host host
-                                   :item item :needs (copy-tree needs)
-                                   :data (copy-tree data) :state :open
-                                   :posted-at now))))))
+    (%updating (store)
+               (let ((id (%next store :task)))
+                 (%put store :task id
+                       (make-instance 'task :id id :what what :asker asker :asker-host host
+                                            :item item :needs (copy-tree needs)
+                                            :data (copy-tree data) :state :open
+                                            :posted-at now))))))
 
 (defun %take-locked (store task lane host)
-  "Under the lock: store TASK as taken by LANE on HOST. → the new task."
-  (setf (%open-ids store) (delete (task-id task) (%open-ids store)))
-  (setf (gethash (task-id task) (%tasks store))
+  "In %UPDATING: store TASK as taken by LANE on HOST. → the new task."
+  (%put store :task (task-id task)
         (%copy-task task :state :taken :taker lane :taker-host host)))
 
 (defun %take-oldest-locked (store lane host offers)
@@ -627,28 +735,28 @@ task or NIL. Scans the open tasks only."
   (when offers-p (check-type offers %plain-list))
   (check-type id (or null integer))
   (multiple-value-bind (task refusal offers)
-      (%locked (store)
-        (let ((offers (if offers-p
-                          offers
-                          (let ((known (gethash host (%hosts store))))
-                            (and known (host-offers known))))))
-          (if (null id)
-              (values (%take-oldest-locked store lane host offers) nil offers)
-              (let ((task (gethash id (%tasks store))))
-                (cond ((null task)
-                       (values nil (make-condition 'task-not-found :id id) offers))
-                      ((not (eq :open (task-state task)))
-                       (values nil (make-condition 'task-already-taken
-                                                   :id id :taker (task-taker task))
-                               offers))
-                      (t (values (%take-locked store task lane host) nil offers)))))))
+      (%updating (store)
+                 (let ((offers (if offers-p
+                                   offers
+                                   (let ((known (gethash host (%hosts store))))
+                                     (and known (host-offers known))))))
+                   (if (null id)
+                       (values (%take-oldest-locked store lane host offers) nil offers)
+                       (let ((task (gethash id (%tasks store))))
+                         (cond ((null task)
+                                (values nil (make-condition 'task-not-found :id id) offers))
+                               ((not (eq :open (task-state task)))
+                                (values nil (make-condition 'task-already-taken
+                                                            :id id :taker (task-taker task))
+                                        offers))
+                               (t (values (%take-locked store task lane host) nil offers)))))))
     (cond ((null refusal) task)
           ((typep refusal 'task-already-taken)
            (restart-case (error refusal)
              (take-next-task ()
                :report "Take the oldest open task that fits instead."
-               (%locked (store)
-                 (%take-oldest-locked store lane host offers)))))
+               (%updating (store)
+                          (%take-oldest-locked store lane host offers)))))
           (t (error refusal)))))
 
 (defun %held-refusal (task id lane)
@@ -667,19 +775,19 @@ task or NIL. Scans the open tasks only."
   (check-type ref %optional-name)
   (let ((now (store-now store)))
     (multiple-value-bind (task refusal)
-        (%locked (store)
-          (let* ((old (gethash id (%tasks store)))
-                 (refusal (%held-refusal old id lane)))
-            (if refusal
-                (values nil refusal)
-                (let ((new (%copy-task old :state :done :outcome outcome
-                                           :log log :ref ref)))
-                  (setf (gethash id (%tasks store)) new)
-                  (%post-locked store now (list :lane (task-asker new)) :notice
-                                (format nil "Task ~D: ~(~A~)." id outcome)
-                                lane (task-taker-host new)
-                                (list :event :task-done :task id :outcome outcome))
-                  (values new nil)))))
+        (%updating (store)
+                   (let* ((old (gethash id (%tasks store)))
+                          (refusal (%held-refusal old id lane)))
+                     (if refusal
+                         (values nil refusal)
+                         (let ((new (%copy-task old :state :done :outcome outcome
+                                                    :log log :ref ref)))
+                           (%put store :task id new)
+                           (%post-locked store now (list :lane (task-asker new)) :notice
+                                         (format nil "Task ~D: ~(~A~)." id outcome)
+                                         lane (task-taker-host new)
+                                         (list :event :task-done :task id :outcome outcome))
+                           (values new nil)))))
       (when refusal
         (error refusal))
       task)))
@@ -688,16 +796,14 @@ task or NIL. Scans the open tasks only."
   (check-type id integer)
   (check-type lane %name)
   (multiple-value-bind (task refusal)
-      (%locked (store)
-        (let* ((old (gethash id (%tasks store)))
-               (refusal (%held-refusal old id lane)))
-          (if refusal
-              (values nil refusal)
-              (progn
-                (%reopen-locked store id)
-                (values (setf (gethash id (%tasks store))
-                              (%copy-task old :state :open :taker nil :taker-host nil))
-                        nil)))))
+      (%updating (store)
+                 (let* ((old (gethash id (%tasks store)))
+                        (refusal (%held-refusal old id lane)))
+                   (if refusal
+                       (values nil refusal)
+                       (values (%put store :task id
+                                     (%copy-task old :state :open :taker nil :taker-host nil))
+                               nil))))
     (when refusal
       (error refusal))
     task))
@@ -721,7 +827,7 @@ task or NIL. Scans the open tasks only."
 
 (defmethod delete-task ((store memory-store) id)
   (check-type id (integer 1))
-  (%locked (store)
-    (when (remhash id (%tasks store))
-      (setf (%open-ids store) (delete id (%open-ids store)))
-      t)))
+  (%updating (store)
+             (when (%get store :task id)
+               (%put store :task id nil)
+               t)))

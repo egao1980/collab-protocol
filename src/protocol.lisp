@@ -189,3 +189,40 @@ TASK-NOT-HELD. → the TASK."))
   (:documentation "Drop task ID, in any state (open, taken, done). → T if it
 existed and is gone now, else NIL. Ids are never reused. ID: a positive
 integer, else TYPE-ERROR."))
+
+;;; Records as plain data
+
+(defgeneric store-records (store)
+  (:documentation "→ everything STORE holds, as plain data: a fresh list of rows
+(KIND KEY VALUE), in no stated order. Loaded into another store (LOAD-RECORDS)
+they give the same answers, cursors, task ids and read marks. Changes nothing.
+In a VALUE that is a plist, a key whose value is NIL is left out.
+
+  :COUNTER     :MESSAGE or :TASK   the last cursor or task id handed out
+  :HOST        id                  (:os :arch :offers :last-seen)
+  :LANE        (lane item)         (:host :repo :path :branch :pids :state :expires-at :ttl)
+  :RESERVATION (repo version)      (:lane :expires-at)
+  :PUBLISHED   (repo version)      the cursor of its notice, which may be deleted
+  :MESSAGE     cursor              (:time :topic :kind :text :author :host :data :reply-to
+                                    :key :expires-at :answered-by :replaced-by)
+  :READER      (lane host)         (:time :seen :releases): its last reading, the cursor up
+                                   to which nothing is unread, the last release counted
+  :READINGS    cursor              ((lane host time) ...), oldest first
+  :TASK        id                  (:what :asker :asker-host :item :needs :data :state :taker
+                                    :taker-host :outcome :log :ref :posted-at)
+
+Records that expired may be among them."))
+
+(defgeneric load-records (store records)
+  (:documentation "Fill STORE, which is empty (else STORE-NOT-EMPTY), with the rows
+RECORDS of STORE-RECORDS. → STORE. All of them or none. A row of another kind is
+an UNKNOWN-RECORD. COMMIT-RECORDS is not called."))
+
+(defgeneric commit-records (store changes)
+  (:documentation "For a subclass of MEMORY-STORE that keeps its records in another
+place as well. Called once for each op that changed records, before the op
+returns and before any other thread sees the change. CHANGES: the rows of
+STORE-RECORDS that are new or different, each once; VALUE is NIL for a record
+that is gone. A non-local exit undoes the op: the caller gets the condition and
+the store is as before. The store is locked: do not call it from here. The
+value is ignored. The method on MEMORY-STORE does nothing."))

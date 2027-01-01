@@ -150,4 +150,11 @@ work queue. Ops are generic functions on a store. Nothing here runs a task.")
    #:+first-reading+
    #:inbox-topics
    #:arrange-inbox
-   #:current-message-p))
+   #:current-message-p
+   #:store-records
+   #:load-records
+   #:commit-records
+   #:store-not-empty
+   #:store-not-empty-store
+   #:unknown-record
+   #:unknown-record-record))

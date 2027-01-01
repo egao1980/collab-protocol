@@ -8,7 +8,7 @@ Related systems: `collab-backend-sql` (the store on `sql-protocol`), `collab-mcp
 
 License: MIT.
 
-Status: **0.5.0, alpha**. The ops below on a thread-safe in-memory store, and a conformance suite for backends. `cl-repo test` runs it (105 cases).
+Status: **0.6.0, alpha**. The ops below on a thread-safe in-memory store, and a conformance suite for backends. `cl-repo test` runs it (133 cases).
 
 ```lisp
 (asdf:load-system "collab-protocol")
@@ -24,6 +24,21 @@ Status: **0.5.0, alpha**. The ops below on a thread-safe in-memory store, and a 
   (collab-protocol:post-task store "Run the suite on Windows." "fix-42"
                              :needs '(:os "windows"))
   (collab-protocol:take-task store "win-1" :offers '(:os "windows")))
+```
+
+### 0.6.0
+
+Records move between stores, and a store can keep them in another place (#20). Additive; `memory-store` answers as before.
+
+- `(store-records store)` → everything it holds as plain data, rows `(kind key value)`: cursors, task ids, read marks and the two counters too. Every backend implements it. The rows are described in its docstring.
+- `(load-records store records)` fills an empty memory store with them, all or none. Else `store-not-empty`, `unknown-record`.
+- `(commit-records store changes)`: for a subclass of `memory-store`. Called once per op that changed records, under the lock, with the new rows of that op; `nil` as value for a record that is gone. A non-local exit undoes the op and the caller gets the condition.
+
+```lisp
+(defclass kept-store (collab-protocol:memory-store) ((file :initarg :file :reader file)))
+(defmethod collab-protocol:commit-records ((store kept-store) changes)
+  (append-to-log (file store) changes))        ; yours; an error here refuses the op
+(collab-protocol:load-records (make-instance 'kept-store :file f) (rows-of-log f))
 ```
 
 ### 0.5.0
