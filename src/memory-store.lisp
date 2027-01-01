@@ -746,7 +746,9 @@ task or NIL. Scans the open tasks only."
                          (cond ((null task)
                                 (values nil (make-condition 'task-not-found :id id) offers))
                                ((not (eq :open (task-state task)))
-                                (values nil (make-condition 'task-already-taken
+                                (values nil (make-condition (if (eq :bidding (task-state task))
+                                                                'task-wants-bids
+                                                                'task-already-taken)
                                                             :id id :taker (task-taker task))
                                         offers))
                                (t (values (%take-locked store task lane host) nil offers)))))))
@@ -802,7 +804,7 @@ task or NIL. Scans the open tasks only."
                    (if refusal
                        (values nil refusal)
                        (values (%put store :task id
-                                     (%copy-task old :state :open :taker nil :taker-host nil))
+                                     (released-task old))
                                nil))))
     (when refusal
       (error refusal))
@@ -814,7 +816,7 @@ task or NIL. Scans the open tasks only."
     (values (gethash id (%tasks store)))))
 
 (defmethod list-tasks ((store memory-store) &key state asker taker)
-  (check-type state (or null (member :open :taken :done)))
+  (check-type state (or null (member :open :bidding :taken :done)))
   (check-type asker %optional-name)
   (check-type taker %optional-name)
   (sort (%locked (store)
@@ -831,3 +833,63 @@ task or NIL. Scans the open tasks only."
              (when (%get store :task id)
                (%put store :task id nil)
                t)))
+
+;;; Bids. What happens to the task is in bids.lisp.
+
+(defmethod call-for-bids ((store memory-store) what asker
+                          &key host item needs data (by *criteria*) within)
+  (check-type what string)
+  (check-type asker %name)
+  (check-type host %optional-name)
+  (check-type item %optional-name)
+  (check-type needs %plain-list)
+  (check-type data %plain-data)
+  (let* ((now (store-now store))
+         (call (make-call now :by by :within within)))
+    (%updating (store)
+      (let ((id (%next store :task)))
+        (%put store :task id
+              (make-instance 'task :id id :what what :asker asker :asker-host host
+                                   :item item :needs (copy-tree needs)
+                                   :data (copy-tree data) :state :bidding
+                                   :call call :posted-at now))))))
+
+(defun %change-bidding (store id function &key now event author host)
+  "Keep what FUNCTION makes of task ID, a task or NIL and a refusal, and post the
+notice of EVENT when there is one. → the new task or NIL. Signals the refusal."
+  (multiple-value-bind (task refusal)
+      (%updating (store)
+        (multiple-value-bind (task refusal) (funcall function (gethash id (%tasks store)))
+          (when task
+            (%put store :task id task)
+            (when event
+              (multiple-value-bind (topic text data key) (task-notice task event)
+                (%post-locked store now topic :notice text author host data :key key))))
+          (values task refusal)))
+    (when refusal
+      (error refusal))
+    task))
+
+(defmethod place-bid ((store memory-store) id lane
+                      &key host (offers nil offers-p) fit cost within)
+  (check-type id integer)
+  (check-type host %optional-name)
+  (let* ((now (store-now store))
+         (known (and host (not offers-p) (find-host store host)))
+         (bid (make-bid lane now :host host :fit fit :cost cost :within within
+                                 :offers (if known (host-offers known) offers))))
+    (%change-bidding store id (lambda (task) (task-with-bid task id bid))
+                     :now now :event :task-bid :author lane :host host)))
+
+(defmethod withdraw-bid ((store memory-store) id lane)
+  (check-type id integer)
+  (check-type lane %name)
+  (and (%change-bidding store id (lambda (task) (task-without-bid task id lane)))
+       t))
+
+(defmethod award-task ((store memory-store) id lane)
+  (check-type id integer)
+  (check-type lane %name)
+  (let ((now (store-now store)))
+    (%change-bidding store id (lambda (task) (awarded-task task id lane now))
+                     :now now :event :task-awarded :author lane)))

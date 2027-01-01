@@ -52,6 +52,9 @@ circular lists are refused."
 over is a task (POST-TASK), not a message."
   '(member :notice :question :answer :warning))
 
+(defparameter *criteria* '(:fit :cost :ready)
+  "What a call for bids can count, in the order it does when it names none.")
+
 (defun %topic-list-p (x)
   (and (listp x)
        (handler-case (every #'topicp x)
@@ -66,15 +69,6 @@ over is a task (POST-TASK), not a message."
         when (and (consp (cdr tail)) (eql (car tail) key))
           do (return-from %plist-value (values (cadr tail) t)))
   (values nil nil))
-
-(defun fits-p (needs offers)
-  "True when every key of the NEEDS plist is in the OFFERS plist with an
-EQUAL value. No needs fit any offers."
-  (check-type needs list)
-  (check-type offers list)
-  (loop for (key value) on needs by #'cddr
-        always (multiple-value-bind (offered found) (%plist-value offers key)
-                 (and found (equal offered value)))))
 
 ;;; Versions: dot-separated decimal numbers.
 

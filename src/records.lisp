@@ -57,6 +57,16 @@
                 :documentation "Cursor of the message that took its place, or NIL."))
   (:documentation "A message on the board: data for its reader."))
 
+(defclass bid ()
+  ((lane :initarg :lane :reader bid-lane :documentation "The bidding lane.")
+   (host :initarg :host :initform nil :reader bid-host :documentation "Its host or NIL.")
+   (offers :initarg :offers :initform '() :reader bid-offers :documentation "Plist that must meet the needs.")
+   (fit :initarg :fit :initform nil :reader bid-fit :documentation "0 to 100, how well it suits the lane, or NIL.")
+   (cost :initarg :cost :initform nil :reader bid-cost :documentation "A real from 0, in the unit the asker means, or NIL.")
+   (ready-at :initarg :ready-at :initform nil :reader bid-ready-at :documentation "Store time the result is promised for, or NIL.")
+   (time :initarg :time :reader bid-time :documentation "Store time of the bid."))
+  (:documentation "What a lane offers for a task that asks for bids."))
+
 (defclass task ()
   ((id :initarg :id :reader task-id :documentation "Task id, from 1 up.")
    (what :initarg :what :reader task-what :documentation "The instructions, a string.")
@@ -65,13 +75,15 @@
    (item :initarg :item :initform nil :reader task-item :documentation "Queue item the task belongs to, or NIL.")
    (needs :initarg :needs :initform '() :reader task-needs :documentation "Plist the taker's offers must fit.")
    (data :initarg :data :initform nil :reader task-data :documentation "Plain data or NIL.")
-   (state :initarg :state :initform :open :reader task-state :documentation "One of :OPEN :TAKEN :DONE.")
+   (state :initarg :state :initform :open :reader task-state :documentation "One of :OPEN :BIDDING :TAKEN :DONE.")
    (taker :initarg :taker :initform nil :reader task-taker :documentation "The taking lane or NIL.")
    (taker-host :initarg :taker-host :initform nil :reader task-taker-host :documentation "The taker's host or NIL.")
    (outcome :initarg :outcome :initform nil :reader task-outcome :documentation ":PASS, :FAIL or NIL.")
    (log :initarg :log :initform nil :reader task-log :documentation "Log path or NIL.")
    (ref :initarg :ref :initform nil :reader task-ref :documentation "Artefact path or branch, or NIL.")
-   (posted-at :initarg :posted-at :reader task-posted-at :documentation "Store time of the post."))
+   (posted-at :initarg :posted-at :reader task-posted-at :documentation "Store time of the post.")
+   (call :initarg :call :initform nil :reader task-call :documentation "For a task that asks for bids: (:BY criteria), and :UNTIL time when it has a deadline. Else NIL.")
+   (bids :initarg :bids :initform '() :reader task-bids :documentation "Its BIDs, the oldest first. They stay after the award."))
   (:documentation "A piece of work in the queue. The protocol never runs it."))
 
 (macrolet ((copying (&rest readers)
@@ -86,7 +98,10 @@
            (message-topic message)
            (message-data message)
            (task-needs task)
-           (task-data task)))
+           (task-data task)
+           (task-call task)
+           (task-bids task)
+           (bid-offers bid)))
 
 (defun announcement< (a b)
   "The order of announcement lists: by lane, then by item, NIL first."
@@ -134,7 +149,7 @@
                        :state (task-state old) :taker (task-taker old)
                        :taker-host (task-taker-host old) :outcome (task-outcome old)
                        :log (task-log old) :ref (task-ref old)
-                       :posted-at (task-posted-at old)))))
+                       :posted-at (task-posted-at old) :call (task-call old) :bids (task-bids old)))))
 
 (defun %live-p (expires-at now)
   "Expiry rule: live while NOW < EXPIRES-AT."

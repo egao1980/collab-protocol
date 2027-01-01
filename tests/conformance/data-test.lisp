@@ -48,6 +48,58 @@
   (ok (c:fits-p '(:lisps ("sbcl")) '(:lisps ("sbcl"))))
   (ng (c:fits-p '(:lisp "sbcl") '(:lisps ("sbcl" "ccl")))))
 
+(deftest needs-can-be-ranges-choices-and-lists
+  (flet ((fits (needs offers) (and (c:fits-p needs offers) t)))
+    (ok (fits '(:cores (:at-least 8)) '(:cores 8)))
+    (ok (not (fits '(:cores (:at-least 8)) '(:cores 7.5))))
+    (ok (fits '(:cores (:at-least 8 :at-most 16)) '(:cores 16)))
+    (ok (not (fits '(:cores (:at-least 8 :at-most 16)) '(:cores 17))))
+    (ok (not (fits '(:cores (:at-least 8)) '(:cores "many"))) "no number")
+    (ok (not (fits '(:cores (:at-least 8)) '())) "not offered")
+    (ok (fits '(:lisp (:one-of ("sbcl" "ccl"))) '(:lisp "ccl")))
+    (ok (fits '(:lisps (:one-of ("abcl" "ccl"))) '(:lisps ("sbcl" "ccl"))) "any of several")
+    (ok (not (fits '(:lisp (:one-of ("sbcl"))) '(:lisp "SBCL"))))
+    (ok (fits '(:devices (:has ("metal"))) '(:devices ("cpu" "metal"))))
+    (ok (fits '(:devices (:has ("metal"))) '(:devices "metal")))
+    (ok (not (fits '(:devices (:has ("metal" "cuda"))) '(:devices ("cpu" "metal")))) "all of them")
+    (ok (not (fits '(:devices (:has ())) '())) "has nothing, but the key is needed")))
+
+(deftest needs-of-older-records-mean-what-they-meant
+  (flet ((fits (needs offers) (and (c:fits-p needs offers) t)))
+    (ok (fits '(:tags ("a" "b")) '(:tags ("a" "b"))) "a list is one value")
+    (ok (not (fits '(:tags ("a")) '(:tags ("a" "b")))))
+    (ok (fits '(:cores (:at-least 8)) '(:cores (:at-least 8))) "equal always fits")
+    (ok (fits '(:gpu nil) '(:gpu nil)))
+    (ok (not (fits '(:gpu nil) '())))
+    (ok (not (fits '(:cores 8) '(:cores 8.0))))
+    (ok (fits '(:x (:at-least "b")) '(:x (:at-least "b"))) "no range: a list like another")
+    (ok (not (fits '(:x (:at-least 1 :colour 2)) '(:x 3))))
+    (ok (not (fits '(:os "linux") '(:os "macos" :os "linux"))) "the first value of a key counts")))
+
+(deftest unmet-needs-says-what-is-missing
+  (ok (null (c:unmet-needs '() '(:os "linux"))))
+  (ok (null (c:unmet-needs '(:os "linux") '(:os "linux" :cores 2))))
+  (ok (equal '((:key :cores :need (:at-least 8) :offered 2) (:key :gpu :need "metal"))
+             (c:unmet-needs '(:os "linux" :cores (:at-least 8) :gpu "metal")
+                            '(:cores 2 :os "linux")))
+      "in the order of the needs"))
+
+(deftest choose-bid-gives-its-grounds
+  (flet ((bid (lane &rest more)
+           (c:data-bid (list* :lane lane :time 1 more))))
+    (let ((bids (list (bid "a" :cost 3 :offers '(:os "linux"))
+                      (bid "b" :cost 2 :offers '(:os "linux"))
+                      (bid "c" :cost 1 :offers '(:os "windows"))
+                      (bid "d" :cost 2 :offers '(:os "linux")))))
+      (dolist (bids (list bids (reverse bids)))
+        (multiple-value-bind (best grounds) (c:choose-bid '(:os "linux") bids :by '(:cost))
+          (ok (equal "b" (c:bid-lane best)))
+          (ok (equal '((:lane "a" :on :cost)
+                       (:lane "c" :unmet ((:key :os :need "linux" :offered "windows")))
+                       (:lane "d" :on :lane))
+                     (sort grounds #'string< :key #'second))))))
+    (ok (null (c:choose-bid '() '())))))
+
 (deftest next-version-keeps-the-bump-level
   (ok (equal "0.3.2" (c:next-version "0.3.1")))
   (ok (equal "0.5.0" (c:next-version "0.4.0")))

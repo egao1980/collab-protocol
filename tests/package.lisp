@@ -7,7 +7,18 @@
                 #:read-inbox #:read-messages #:register-host #:release-lane #:release-task
                 #:release-version #:report-result #:reserve-version #:store-not-empty
                 #:store-records #:take-task #:task-not-held #:unknown-record #:version-held
-                #:waiting-messages)
+                #:waiting-messages
+                #:award-task
+                #:bids-open
+                #:call-for-bids
+                #:explain-task
+                #:find-task
+                #:make-memory-store
+                #:place-bid
+                #:task-call
+                #:task-id
+                #:task-state
+                #:withdraw-bid)
   (:local-nicknames (#:c #:collab-protocol)
                     (#:conformance #:collab-protocol/conformance))
   (:export #:run-suites))
