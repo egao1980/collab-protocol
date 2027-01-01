@@ -1,5 +1,5 @@
 (defsystem "collab-protocol"
-  :version "0.5.0"
+  :version "0.6.0"
   :description "CLOS protocol for agents that share machines and repositories: presence, version reservations, a message board and a work queue"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -12,6 +12,7 @@
                (:file "records")
                (:file "inbox")
                (:file "protocol")
+               (:file "rows")
                (:file "memory-store"))
   :in-order-to ((test-op (test-op "collab-protocol/tests"))))
 
@@ -32,7 +33,8 @@
                (:file "queue-test")
                (:file "records-test")
                (:file "signal-test")
-               (:file "delete-test")))
+               (:file "delete-test")
+               (:file "move-test")))
 
 (defsystem "collab-protocol/tests"
   :depends-on ("collab-protocol" "collab-protocol/conformance" (:version "rove" "0.15.1"))
